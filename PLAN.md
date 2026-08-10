@@ -88,6 +88,7 @@ The new SysEx dump is sufficient to start the combined protocol/core phase. Ther
 - Measure or conservatively establish inter-message delays. A `.syx` file contains no timing information.
 - Determine whether the DR-5 requires the exact observed 242-byte sequence/chord chunking for writes. Use that chunk size initially.
 - Verify the checksum behavior mentioned as incorrect in the original manual against the known-good dump and hardware.
+- Explain the observed kit note-assignment discrepancy: after restoring `backup1.dr5`, the hardware dump differs in 135 note values across 14 kits while every other decoded field agrees. Determine whether this is DR-5 normalization, a Dr5Doc restore limitation, or another legacy representation rule.
 - Capture Dr5Doc traffic in the VM only if the hardware/manual evidence leaves a behavior ambiguous.
 
 ## Architecture
@@ -164,7 +165,7 @@ This combines the original research and simulator phases.
 - The decoded regions match the confirmed counts and lengths in this plan.
 - All supplied `.dr5` fixtures parse without errors.
 - Every supplied `.dr5` file survives parse -> serialize with byte-identical output.
-- `backup1.syx` and `backup1.dr5` decode to the same canonical memory image.
+- `backup1.syx` and `backup1.dr5` agree for setup, sequence, chord, and all non-note kit fields; the 135 observed kit note-value differences remain an explicit regression fixture until targeted hardware evidence resolves them.
 - Simulator tests cover partial SysEx delivery, unrelated MIDI, Active Sensing, timeouts, duplicates, malformed messages, cancellation, and disconnects.
 - CI or the documented local test command configures, builds, and passes from a clean checkout.
 

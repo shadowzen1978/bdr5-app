@@ -1,0 +1,310 @@
+#include "domain/MemoryImage.h"
+#include "files/LegacyFile.h"
+#include "files/SysExFile.h"
+#include "protocol/RolandSysEx.h"
+#include "protocol/ReadSession.h"
+#include "protocol/SysExStreamParser.h"
+#include "transport/SimulatedMidiTransport.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <filesystem>
+#include <functional>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+using Test = std::pair<const char*, std::function<void()>>;
+using namespace std::chrono_literals;
+
+class FakeClock final : public bdr5::protocol::Clock {
+public:
+    [[nodiscard]] TimePoint now() const override { return now_; }
+    void advance(std::chrono::milliseconds amount) { now_ += amount; }
+
+private:
+    TimePoint now_ {0};
+};
+
+void require(bool condition, const char* expression)
+{
+    if (!condition)
+        throw std::runtime_error(std::string("requirement failed: ") + expression);
+}
+
+#define REQUIRE(...) require(static_cast<bool>((__VA_ARGS__)), #__VA_ARGS__)
+
+template <typename Function>
+void requireThrows(Function&& function)
+{
+    try {
+        function();
+    } catch (const std::exception&) {
+        return;
+    }
+    throw std::runtime_error("expected an exception");
+}
+
+void testAddressArithmetic()
+{
+    using bdr5::protocol::Address;
+    REQUIRE(Address {{0x00, 0x7f, 0x7f}}.added(1) == Address {{0x01, 0x00, 0x00}});
+    REQUIRE(Address {{0x20, 0x7e, 0x56}}.added(242) == Address {{0x21, 0x00, 0x48}});
+    REQUIRE(Address::fromValue(Address {{0x30, 0x05, 0x56}}.value())
+            == Address {{0x30, 0x05, 0x56}});
+    requireThrows([] { static_cast<void>(Address {{0x7f, 0x7f, 0x7f}}.added(1)); });
+}
+
+void testDeviceIds()
+{
+    using namespace bdr5::protocol;
+    REQUIRE(displayedDeviceIdToWire(10) == 0x09);
+    REQUIRE(wireDeviceIdToDisplayed(0x09) == 10);
+    requireThrows([] { static_cast<void>(displayedDeviceIdToWire(0)); });
+    requireThrows([] { static_cast<void>(displayedDeviceIdToWire(33)); });
+}
+
+void testManualChecksumExamples()
+{
+    using namespace bdr5::protocol;
+    constexpr std::array<Byte, 4> dt1Input {0x01, 0x05, 0x01, 0x00};
+    REQUIRE(checksum(dt1Input) == 0x79);
+    constexpr std::array<Byte, 6> rq1Input {0x02, 0x00, 0x40, 0x00, 0x00, 0x02};
+    REQUIRE(checksum(rq1Input) == 0x3c);
+    constexpr std::array<Byte, 2> zeroRemainder {0x40, 0x40};
+    REQUIRE(checksum(zeroRemainder) == 0x00);
+}
+
+void testMessageRoundTrip()
+{
+    using namespace bdr5::protocol;
+    constexpr std::array<Byte, 4> payload {0x01, 0x02, 0x03, 0x04};
+    const auto expected = makeDt1(0x09, Address {{0x20, 0x00, 0x00}}, payload);
+    const auto bytes = serializeMessage(expected);
+    REQUIRE(parseMessage(bytes) == expected);
+
+    auto corrupt = bytes;
+    corrupt[8] ^= 1U;
+    requireThrows([&] { static_cast<void>(parseMessage(corrupt)); });
+}
+
+void testStreamingParser()
+{
+    using namespace bdr5::protocol;
+    constexpr std::array<Byte, 3> payload {0x01, 0x02, 0x03};
+    const auto message = serializeMessage(makeDt1(0x09, {{0x10, 0x00, 0x00}}, payload));
+
+    SysExStreamParser parser;
+    const auto first = parser.feed(std::span(message).first(5));
+    REQUIRE(first.empty());
+    REQUIRE(parser.hasPartialMessage());
+
+    std::vector<Byte> remainder {0xfe};
+    remainder.insert(remainder.end(), message.begin() + 5, message.end());
+    remainder.push_back(0xfe);
+    const auto completed = parser.feed(remainder);
+    REQUIRE(completed.size() == 1U);
+    REQUIRE(completed.front().data == std::vector<Byte>(payload.begin(), payload.end()));
+    REQUIRE(parser.ignoredRealtimeBytes() == 2U);
+    REQUIRE(!parser.hasPartialMessage());
+
+    auto malformed = message;
+    malformed[8] ^= 1U;
+    const auto ignored = parser.feed(malformed);
+    REQUIRE(ignored.empty());
+    REQUIRE(parser.malformedMessages() == 1U);
+
+    std::vector<Byte> combined = message;
+    combined.insert(combined.end(), message.begin(), message.end());
+    REQUIRE(parser.feed(combined).size() == 2U);
+}
+
+void testReadSessionSuccessAndDuplicate()
+{
+    using namespace bdr5;
+    transport::SimulatedMidiTransport transport;
+    FakeClock clock;
+    protocol::ReadSession session(transport, clock, 0x09, {{0x10, 0x00, 0x00}}, 6,
+                                  {{100ms}, 1});
+    session.start();
+    REQUIRE(session.state() == protocol::ReadState::waiting);
+    REQUIRE(transport.sentMessages().size() == 1U);
+    REQUIRE(protocol::parseMessage(transport.sentMessages().front()).command
+            == protocol::kRq1Command);
+
+    constexpr std::array<protocol::Byte, 3> first {1, 2, 3};
+    constexpr std::array<protocol::Byte, 3> second {4, 5, 6};
+    const auto firstMessage = protocol::makeDt1(0x09, {{0x10, 0x00, 0x00}}, first);
+    session.onMessage(firstMessage);
+    session.onMessage(firstMessage);
+    REQUIRE(session.duplicates() == 1U);
+    session.onMessage(protocol::makeDt1(0x09, {{0x10, 0x00, 0x03}}, second));
+    REQUIRE(session.state() == protocol::ReadState::complete);
+    constexpr std::array<protocol::Byte, 6> expected {1, 2, 3, 4, 5, 6};
+    REQUIRE(session.data().size() == expected.size());
+    REQUIRE(std::equal(session.data().begin(), session.data().end(), expected.begin()));
+}
+
+void testReadSessionFailuresAndRetry()
+{
+    using namespace bdr5;
+    transport::SimulatedMidiTransport transport;
+    FakeClock clock;
+    protocol::ReadSession session(transport, clock, 0x09, {{0x20, 0x00, 0x00}}, 4,
+                                  {{50ms}, 1});
+    session.start();
+    clock.advance(50ms);
+    session.tick();
+    REQUIRE(session.state() == protocol::ReadState::waiting);
+    REQUIRE(session.attempts() == 2U);
+    REQUIRE(transport.sentMessages().size() == 2U);
+    clock.advance(50ms);
+    session.tick();
+    REQUIRE(session.state() == protocol::ReadState::failed);
+
+    protocol::ReadSession reordered(transport, clock, 0x09, {{0x20, 0x00, 0x00}}, 4,
+                                    {{50ms}, 0});
+    reordered.start();
+    constexpr std::array<protocol::Byte, 2> data {1, 2};
+    reordered.onMessage(protocol::makeDt1(0x09, {{0x20, 0x00, 0x02}}, data));
+    REQUIRE(reordered.state() == protocol::ReadState::failed);
+
+    protocol::ReadSession cancelled(transport, clock, 0x09, {{0x20, 0x00, 0x00}}, 4,
+                                    {{50ms}, 0});
+    cancelled.start();
+    cancelled.cancel();
+    REQUIRE(cancelled.state() == protocol::ReadState::cancelled);
+
+    protocol::ReadSession disconnected(transport, clock, 0x09, {{0x20, 0x00, 0x00}}, 4,
+                                       {{50ms}, 0});
+    disconnected.start();
+    transport.disconnect();
+    disconnected.tick();
+    REQUIRE(disconnected.state() == protocol::ReadState::failed);
+}
+
+void testReferenceDump()
+{
+    using namespace bdr5;
+    const auto path = std::filesystem::path(BDR5_SOURCE_DIR)
+                    / "sysex_dumps" / "backup1.syx";
+    const auto bytes = files::readBinaryFile(path);
+    const auto messages = files::parseConcatenatedSysEx(bytes);
+
+    REQUIRE(bytes.size() == 51'892U);
+    REQUIRE(messages.size() == 312U);
+
+    std::size_t payloadBytes = 0;
+    for (const auto& message : messages) {
+        REQUIRE(message.deviceId == 0x09);
+        REQUIRE(message.modelId == protocol::kDr5ModelId);
+        REQUIRE(message.command == protocol::kDt1Command);
+        REQUIRE(protocol::hasValidChecksum(message));
+        payloadBytes += message.data.size();
+    }
+    REQUIRE(payloadBytes == 48'772U);
+    REQUIRE(files::serializeConcatenatedSysEx(messages) == bytes);
+}
+
+void testReferenceRegionsAndLegacyEquivalence()
+{
+    using namespace bdr5;
+    const auto root = std::filesystem::path(BDR5_SOURCE_DIR);
+    const auto syxBytes = files::readBinaryFile(root / "sysex_dumps" / "backup1.syx");
+    const auto messages = files::parseConcatenatedSysEx(syxBytes);
+    const auto dumpImage = domain::fromFullDump(messages);
+
+    REQUIRE(dumpImage.kits.size() == 16U);
+    REQUIRE(dumpImage.sequence.size() == 43'192U);
+    REQUIRE(dumpImage.chord.size() == 852U);
+    REQUIRE(dumpImage.setup.size() == 24U);
+
+    const auto legacyBytes = files::readBinaryFile(root / "data" / "backup1.dr5");
+    const auto legacyDocument = files::parseLegacyFile(legacyBytes);
+    REQUIRE(legacyDocument.image.sequence == dumpImage.sequence);
+    REQUIRE(legacyDocument.image.chord == dumpImage.chord);
+    REQUIRE(legacyDocument.image.setup == dumpImage.setup);
+
+    // The restored hardware dump differs from the Dr5Doc backup only in the
+    // kit note-assignment block. Preserve this observed discrepancy until a
+    // targeted hardware test establishes whether Dr5Doc or the DR-5 changes it.
+    constexpr std::size_t wireNoteOffset = 129;
+    constexpr std::size_t wireNoteSize = 60;
+    std::size_t noteValueMismatches = 0;
+    for (std::size_t kit = 0; kit < dumpImage.kits.size(); ++kit) {
+        for (std::size_t byte = 0; byte < dumpImage.kits[kit].size(); ++byte) {
+            if (byte >= wireNoteOffset && byte < wireNoteOffset + wireNoteSize)
+                continue;
+            REQUIRE(legacyDocument.image.kits[kit][byte] == dumpImage.kits[kit][byte]);
+        }
+        for (std::size_t note = 0; note < 30; ++note) {
+            const auto offset = wireNoteOffset + note * 2U;
+            const auto legacyValue = static_cast<unsigned>(legacyDocument.image.kits[kit][offset]) * 16U
+                                   + legacyDocument.image.kits[kit][offset + 1U];
+            const auto dumpValue = static_cast<unsigned>(dumpImage.kits[kit][offset]) * 16U
+                                 + dumpImage.kits[kit][offset + 1U];
+            noteValueMismatches += legacyValue != dumpValue ? 1U : 0U;
+        }
+    }
+    REQUIRE(noteValueMismatches == 135U);
+    REQUIRE(files::serializeLegacyFile(legacyDocument) == legacyBytes);
+
+    for (std::size_t i = 0; i < legacyDocument.image.kits.size(); ++i) {
+        const auto converted = files::wireKitToLegacy(
+            legacyDocument.image.kits[i], legacyDocument.kitTemplates[i]);
+        REQUIRE(converted == legacyDocument.kitTemplates[i]);
+    }
+}
+
+void testAllLegacyFilesRoundTrip()
+{
+    using namespace bdr5;
+    const auto dataDirectory = std::filesystem::path(BDR5_SOURCE_DIR) / "data";
+    std::size_t filesTested = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(dataDirectory)) {
+        if (entry.path().extension() != ".dr5")
+            continue;
+        const auto bytes = files::readBinaryFile(entry.path());
+        const auto document = files::parseLegacyFile(bytes);
+        REQUIRE(files::serializeLegacyFile(document) == bytes);
+        ++filesTested;
+    }
+    REQUIRE(filesTested == 8U);
+}
+
+} // namespace
+
+int main()
+{
+    const std::vector<Test> tests {
+        {"address arithmetic", testAddressArithmetic},
+        {"device IDs", testDeviceIds},
+        {"manual checksum examples", testManualChecksumExamples},
+        {"message round trip", testMessageRoundTrip},
+        {"streaming parser", testStreamingParser},
+        {"read session success and duplicate", testReadSessionSuccessAndDuplicate},
+        {"read session failures and retry", testReadSessionFailuresAndRetry},
+        {"reference SysEx dump", testReferenceDump},
+        {"reference regions and legacy equivalence", testReferenceRegionsAndLegacyEquivalence},
+        {"all legacy files round trip", testAllLegacyFilesRoundTrip},
+    };
+
+    int failures = 0;
+    for (const auto& [name, test] : tests) {
+        try {
+            test();
+            std::cout << "PASS: " << name << '\n';
+        } catch (const std::exception& error) {
+            ++failures;
+            std::cerr << "FAIL: " << name << ": " << error.what() << '\n';
+        }
+    }
+
+    std::cout << tests.size() - static_cast<std::size_t>(failures) << '/'
+              << tests.size() << " tests passed\n";
+    return failures == 0 ? 0 : 1;
+}

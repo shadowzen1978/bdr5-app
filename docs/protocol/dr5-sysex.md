@@ -1,0 +1,93 @@
+# DR-5 SysEx Protocol Notes
+
+## Status
+
+This document distinguishes captured facts from behavior that still requires a hardware test. The primary captured fixture is `sysex_dumps/backup1.syx`, made with MIDI-OX after restoring `data/backup1.dr5`.
+
+No application code sends data to hardware in Phase 1.
+
+## Roland message format
+
+The DR-5 uses Roland one-way address-mapped SysEx messages:
+
+```text
+F0 41 DEV 65 CMD AA BB CC [DATA...] CHECKSUM F7
+```
+
+- `41`: Roland manufacturer ID.
+- `DEV`: wire device ID, `0x00` through `0x1f`.
+- `65`: DR-5 model ID.
+- `CMD`: `0x11` for RQ1 or `0x12` for DT1.
+- `AA BB CC`: three-byte 7-bit address.
+- `DATA`: DT1 payload, or three-byte size for RQ1.
+
+The displayed DR-5 SysEx device ID is one-based. Displayed ID 10 is transmitted as `0x09`.
+
+## Address arithmetic
+
+Addresses use base 128:
+
+```text
+value = AA * 128 * 128 + BB * 128 + CC
+```
+
+Captured sequence messages demonstrate rollover. A 242-byte message at `20 7E 56` is followed by `21 00 48`.
+
+## Checksum
+
+The checksum covers address and data for DT1, or address and size for RQ1:
+
+```text
+checksum = (128 - (sum(bytes) mod 128)) mod 128
+```
+
+The final modulo is important: a zero remainder produces checksum `0x00`, not `0x80`.
+
+Known manual examples covered by tests:
+
+- DT1 input `01 05 01 00` produces `0x79`.
+- RQ1 input `02 00 40 00 00 02` produces `0x3c`.
+
+All 312 messages in `backup1.syx` pass this calculation.
+
+## Captured full-dump order
+
+The MIDI-OX stream contains 312 DT1 messages in this order:
+
+1. Sixteen kits, eight messages per kit: 128 messages.
+2. Setup: one 24-byte message at `10 00 00`.
+3. Chord data: four messages beginning at `30 00 00`, 852 payload bytes.
+4. Sequence data: 179 messages beginning at `20 00 00`, 43,192 payload bytes.
+
+Sequence and chord messages use 242-byte payloads except their final messages. The final chord payload is 126 bytes and the final sequence payload is 116 bytes.
+
+## Kit blocks
+
+For kit index `kk`, the captured blocks are:
+
+| Address | Bytes | Interpretation |
+| --- | ---: | --- |
+| `kk 00 00` | 66 | 33 nibble-packed instrument assignments |
+| `kk 01 00` | 60 | 30 nibble-packed pitch values |
+| `kk 02 1E` | 3 | Track octave shifts |
+| `kk 03 00` | 60 | 30 nibble-packed note assignments |
+| `kk 04 00` | 33 | Level values |
+| `kk 05 00` | 33 | Pan values |
+| `kk 06 00` | 33 | Decay/release values centered on `0x40` |
+| `kk 07 00` | 6 | Six-character kit name |
+
+Pitch values combine two nibbles, subtract 128, and multiply by ten cents. Octave values `0`, `1`, and `2` represent `-1`, `0`, and `+1`. Decay/release values subtract `0x40`.
+
+## Streaming behavior
+
+MIDI real-time messages such as Active Sensing (`0xfe`) may legally appear between bytes of a SysEx message. The streaming parser ignores real-time bytes without abandoning the partial SysEx message. Other status bytes inside SysEx invalidate the partial message.
+
+## Unresolved hardware questions
+
+- Exact RQ1 request boundaries for each complete region.
+- Response-completion behavior for RQ1 requests.
+- Required timeout and retry policy with the Roland UM-ONE.
+- Minimum reliable delay between messages. Begin write testing at no less than 25 ms.
+- Whether writes require the observed 242-byte payload boundary or merely tolerate it.
+- Cause of the kit note-assignment discrepancy described in the legacy-format document.
+
