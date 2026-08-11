@@ -16,7 +16,6 @@ jobs:
       - name: Configure
         run: >-
           cmake -S . -B build/ci
-          -G "Visual Studio 17 2022" -A x64
           -DBUILD_TESTING=ON
           -DBDR5_BUILD_JUCE_APP=OFF
 
@@ -25,4 +24,3 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build/ci -C Debug --output-on-failure
-
