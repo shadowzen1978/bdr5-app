@@ -1,5 +1,8 @@
 #include "domain/MemoryImage.h"
+#include "files/AtomicFile.h"
+#include "files/Dr5xArchive.h"
 #include "files/LegacyFile.h"
+#include "files/Sha256.h"
 #include "files/SysExFile.h"
 #include "protocol/RolandSysEx.h"
 #include "protocol/Dr5Dump.h"
@@ -14,6 +17,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -30,6 +34,50 @@ public:
 
 private:
     TimePoint now_ {0};
+};
+
+class FakeFileOperations final : public bdr5::files::AtomicFileOperations {
+public:
+    enum class Failure { none, write, corruptRead, move };
+
+    [[nodiscard]] bool exists(const std::filesystem::path& path) const override
+    {
+        return files.contains(path.string());
+    }
+
+    void write(const std::filesystem::path& path,
+               std::span<const bdr5::protocol::Byte> bytes) override
+    {
+        if (failure == Failure::write)
+            throw std::runtime_error("simulated write failure");
+        files[path.string()] = {bytes.begin(), bytes.end()};
+    }
+
+    [[nodiscard]] std::vector<bdr5::protocol::Byte>
+    read(const std::filesystem::path& path) const override
+    {
+        auto bytes = files.at(path.string());
+        if (failure == Failure::corruptRead && !bytes.empty())
+            bytes.front() ^= 1U;
+        return bytes;
+    }
+
+    void move(const std::filesystem::path& source,
+              const std::filesystem::path& destination) override
+    {
+        if (failure == Failure::move)
+            throw std::runtime_error("simulated move failure");
+        files[destination.string()] = files.at(source.string());
+        files.erase(source.string());
+    }
+
+    void remove(const std::filesystem::path& path) noexcept override
+    {
+        files.erase(path.string());
+    }
+
+    Failure failure = Failure::none;
+    std::map<std::string, std::vector<bdr5::protocol::Byte>> files;
 };
 
 void require(bool condition, const char* expression)
@@ -290,6 +338,61 @@ void testAllLegacyFilesRoundTrip()
     REQUIRE(filesTested == 8U);
 }
 
+void testSha256KnownAnswer()
+{
+    using bdr5::protocol::Byte;
+    const std::array<Byte, 3> abc {'a', 'b', 'c'};
+    REQUIRE(bdr5::files::sha256Hex(abc)
+            == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+}
+
+void testDr5xArchiveRoundTripAndCorruption()
+{
+    using namespace bdr5;
+    const auto root = std::filesystem::path(BDR5_SOURCE_DIR);
+    const auto syx = files::readBinaryFile(root / "sysex_dumps" / "backup1.syx");
+    const auto image = domain::fromFullDump(files::parseConcatenatedSysEx(syx));
+    const auto bytes = files::serializeDr5x(image, 0x09, "2026-08-10T12:34:56Z");
+    const auto archive = files::parseDr5x(bytes);
+    REQUIRE(archive.version == 1U);
+    REQUIRE(archive.displayedDeviceId == 10U);
+    REQUIRE(archive.createdUtc == "2026-08-10T12:34:56Z");
+    REQUIRE(archive.sysexPayload == syx);
+    REQUIRE(archive.image == image);
+    REQUIRE(archive.payloadSha256 == files::sha256Hex(syx));
+
+    auto corrupt = bytes;
+    corrupt.back() ^= 1U;
+    requireThrows([&] { static_cast<void>(files::parseDr5x(corrupt)); });
+    auto truncated = bytes;
+    truncated.pop_back();
+    requireThrows([&] { static_cast<void>(files::parseDr5x(truncated)); });
+}
+
+void testAtomicSaveAndFailures()
+{
+    using bdr5::protocol::Byte;
+    constexpr std::array<Byte, 4> content {1, 2, 3, 4};
+    const std::filesystem::path destination("backup.dr5x");
+    const auto temporary = destination.string() + ".partial";
+
+    FakeFileOperations success;
+    bdr5::files::saveAtomically(destination, content, success);
+    REQUIRE(success.files.at(destination.string()) == std::vector<Byte>(content.begin(), content.end()));
+    REQUIRE(!success.files.contains(temporary));
+    requireThrows([&] { bdr5::files::saveAtomically(destination, content, success); });
+
+    for (const auto failure : {FakeFileOperations::Failure::write,
+                               FakeFileOperations::Failure::corruptRead,
+                               FakeFileOperations::Failure::move}) {
+        FakeFileOperations operations;
+        operations.failure = failure;
+        requireThrows([&] { bdr5::files::saveAtomically(destination, content, operations); });
+        REQUIRE(!operations.files.contains(destination.string()));
+        REQUIRE(!operations.files.contains(temporary));
+    }
+}
+
 } // namespace
 
 int main()
@@ -305,6 +408,9 @@ int main()
         {"reference SysEx dump", testReferenceDump},
         {"reference regions and legacy equivalence", testReferenceRegionsAndLegacyEquivalence},
         {"all legacy files round trip", testAllLegacyFilesRoundTrip},
+        {"SHA-256 known answer", testSha256KnownAnswer},
+        {"DR5X archive round trip and corruption", testDr5xArchiveRoundTripAndCorruption},
+        {"atomic save and failures", testAtomicSaveAndFailures},
     };
 
     int failures = 0;

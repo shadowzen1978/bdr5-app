@@ -9,7 +9,10 @@ option(BDR5_BUILD_JUCE_APP "Build the JUCE desktop application shell" OFF)
 
 add_library(bdr5_core STATIC
     src/domain/MemoryImage.cpp
+    src/files/AtomicFile.cpp
+    src/files/Dr5xArchive.cpp
     src/files/LegacyFile.cpp
+    src/files/Sha256.cpp
     src/files/SysExFile.cpp
     src/protocol/Dr5Dump.cpp
     src/protocol/ReadSession.cpp
