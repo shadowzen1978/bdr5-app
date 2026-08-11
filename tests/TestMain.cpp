@@ -459,6 +459,44 @@ void testFullBackupSessionSafeFailures()
     requireThrows([&] { static_cast<void>(disconnected.image()); });
 }
 
+void testFullBackupSessionSkipsUnavailableChords()
+{
+    using namespace bdr5;
+    const auto root = std::filesystem::path(BDR5_SOURCE_DIR);
+    const auto syx = files::readBinaryFile(root / "sysex_dumps" / "backup1.syx");
+    const auto expected = domain::fromFullDump(files::parseConcatenatedSysEx(syx));
+    transport::SimulatedMidiTransport midi;
+    transport::SimulatedDr5 device(expected, 0x09);
+    FakeClock clock;
+    app::FullBackupSession session(midi, clock, 0x09, {{10ms}, 0}, true);
+    session.start();
+
+    std::size_t handledRequests = 0;
+    std::size_t sequenceRequests = 0;
+    while (session.state() == app::BackupState::reading) {
+        REQUIRE(handledRequests < midi.sentMessages().size());
+        const auto request = protocol::parseMessage(midi.sentMessages()[handledRequests++]);
+        if (request.address.bytes[0] == 0x30) {
+            clock.advance(10ms);
+            session.tick();
+            continue;
+        }
+        const auto sequenceStart = protocol::Address {{0x20, 0x00, 0x00}}.value();
+        if (request.address.value() >= sequenceStart
+            && request.address.value() < sequenceStart + domain::kSequenceSize)
+            ++sequenceRequests;
+        for (const auto& response : device.respondToRq1(request))
+            session.onMessage(response);
+    }
+
+    REQUIRE(session.state() == app::BackupState::incomplete);
+    REQUIRE(session.chordsMissing());
+    REQUIRE(session.progress() == 1.0);
+    REQUIRE(sequenceRequests == 179U);
+    REQUIRE(session.trace().toText().find("skipping Chords") != std::string::npos);
+    requireThrows([&] { static_cast<void>(session.image()); });
+}
+
 } // namespace
 
 int main()
@@ -479,6 +517,7 @@ int main()
         {"atomic save and failures", testAtomicSaveAndFailures},
         {"full backup session against simulator", testFullBackupSessionAgainstSimulator},
         {"full backup session safe failures", testFullBackupSessionSafeFailures},
+        {"full backup session skips unavailable chords", testFullBackupSessionSkipsUnavailableChords},
     };
 
     int failures = 0;

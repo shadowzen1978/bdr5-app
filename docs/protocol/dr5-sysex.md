@@ -90,6 +90,8 @@ The first Phase 2 hardware attempt successfully read the 128 known kit blocks an
 
 The revised reader uses one RQ1 for every observed response boundary: 128 kit blocks, setup, four chord chunks, and 179 sequence chunks. The resulting 312 RQ1 requests use at most 242 data bytes each and align exactly with the captured 312-message dump map. Hardware retest is pending.
 
+The bounded chord request also received no response. For diagnosis, the Phase 2 UI now skips the remaining chord requests after the configured retry and continues with sequence reads. Such a run is marked incomplete and cannot be serialized or saved as a valid `.dr5x` backup.
+
 - Whether every observed 242-byte dump boundary is required for RQ1, or only an upper-bound constraint.
 - Response-completion behavior for RQ1 requests.
 - Required timeout and retry policy with the Roland UM-ONE.

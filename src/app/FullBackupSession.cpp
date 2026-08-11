@@ -48,9 +48,10 @@ std::string addressText(protocol::Address address)
 FullBackupSession::FullBackupSession(transport::MidiTransport& transport,
                                      const protocol::Clock& clock,
                                      protocol::Byte wireDeviceId,
-                                     protocol::ReadSession::Options options)
+                                     protocol::ReadSession::Options options,
+                                     bool skipUnavailableChords)
     : transport_(transport), clock_(clock), wireDeviceId_(wireDeviceId), options_(options),
-      requests_(makeRequests())
+      skipUnavailableChords_(skipUnavailableChords), requests_(makeRequests())
 {
     static_cast<void>(protocol::wireDeviceIdToDisplayed(wireDeviceId));
     image_.sequence.resize(domain::kSequenceSize);
@@ -163,8 +164,10 @@ void FullBackupSession::finishRequest()
     ++requestIndex_;
     if (requestIndex_ == requests_.size()) {
         current_.reset();
-        state_ = BackupState::complete;
-        trace_.add(clock_.now(), TraceDirection::diagnostic, "Full read complete");
+        state_ = chordsMissing_ ? BackupState::incomplete : BackupState::complete;
+        trace_.add(clock_.now(), TraceDirection::diagnostic,
+                   chordsMissing_ ? "Read complete but Chords are unavailable"
+                                  : "Full read complete");
         return;
     }
     beginRequest();
@@ -203,10 +206,33 @@ void FullBackupSession::onDisconnect()
 void FullBackupSession::syncFailure()
 {
     if (current_ && current_->state() == protocol::ReadState::failed) {
+        if (skipUnavailableChords_
+            && requests_.at(requestIndex_).target == Target::chord) {
+            skipRemainingChords();
+            return;
+        }
         state_ = BackupState::failed;
         error_ = current_->error();
         trace_.add(clock_.now(), TraceDirection::diagnostic, "ERROR: " + error_);
     }
+}
+
+void FullBackupSession::skipRemainingChords()
+{
+    chordsMissing_ = true;
+    trace_.add(clock_.now(), TraceDirection::diagnostic,
+               "WARNING: Chords did not respond; skipping Chords and continuing read");
+    while (requestIndex_ < requests_.size()
+           && requests_[requestIndex_].target == Target::chord) {
+        completedBytes_ += requests_[requestIndex_].size;
+        ++requestIndex_;
+    }
+    current_.reset();
+    if (requestIndex_ == requests_.size()) {
+        state_ = BackupState::incomplete;
+        return;
+    }
+    beginRequest();
 }
 
 double FullBackupSession::progress() const

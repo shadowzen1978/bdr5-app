@@ -370,7 +370,8 @@ private:
             backupHandled_ = false;
             backupSession_ = std::make_unique<bdr5::app::FullBackupSession>(
                 transport_, clock_, wireDeviceId(),
-                bdr5::protocol::ReadSession::Options {std::chrono::milliseconds(2000), 1});
+                bdr5::protocol::ReadSession::Options {std::chrono::milliseconds(2000), 1},
+                true);
             backupSession_->start();
             setStatus("Downloading " + backupSession_->currentRegion() + "...");
         } catch (const std::exception& error) {
@@ -548,6 +549,18 @@ private:
         if (backupSession_ && !backupHandled_) {
             if (backupSession_->state() == bdr5::app::BackupState::complete)
                 finishBackup();
+            else if (backupSession_->state() == bdr5::app::BackupState::incomplete) {
+                backupHandled_ = true;
+                progressValue_ = 1.0;
+                setStatus("Diagnostic read finished, including sequence data, but Chords did not "
+                          "respond. No backup file was committed because the image is incomplete. "
+                          "Use Export trace to retain the results.");
+                juce::AlertWindow::showMessageBoxAsync(
+                    juce::MessageBoxIconType::WarningIcon, "BDR5 Manager",
+                    "Read continued through sequence data, but Chords are unavailable. "
+                    "No incomplete backup was saved as valid.");
+                updateControls();
+            }
             else if (backupSession_->state() == bdr5::app::BackupState::failed) {
                 backupHandled_ = true;
                 showError("Backup failed safely: " + backupSession_->error()
