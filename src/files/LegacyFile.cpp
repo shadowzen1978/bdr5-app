@@ -134,7 +134,20 @@ LegacyKit wireKitToLegacyImpl(const domain::WireKit& wire, const LegacyKit* lega
                  static_cast<std::int16_t>(static_cast<int>(value) - 0x40));
     }
 
-    if (legacyTemplate == nullptr) {
+    bool preserveTemplateNotes = legacyTemplate != nullptr;
+    if (legacyTemplate != nullptr) {
+        for (std::size_t i = 0; i < 30; ++i) {
+            const auto wireNote = combineNibbles(wire[kWireNoteOffset + i * 2U],
+                                                 wire[kWireNoteOffset + i * 2U + 1U],
+                                                 "wire kit note");
+            if (readI16(*legacyTemplate, kNoteOffset + i * 2U) != wireNote) {
+                preserveTemplateNotes = false;
+                break;
+            }
+        }
+    }
+
+    if (!preserveTemplateNotes) {
         for (std::size_t i = 0; i < 30; ++i) {
             const auto note = combineNibbles(wire[kWireNoteOffset + i * 2U],
                                              wire[kWireNoteOffset + i * 2U + 1U],

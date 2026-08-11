@@ -11,10 +11,12 @@ add_library(bdr5_core STATIC
     src/domain/MemoryImage.cpp
     src/files/LegacyFile.cpp
     src/files/SysExFile.cpp
+    src/protocol/Dr5Dump.cpp
     src/protocol/ReadSession.cpp
     src/protocol/RolandSysEx.cpp
     src/protocol/SysExStreamParser.cpp
     src/transport/SimulatedMidiTransport.cpp
+    src/transport/SimulatedDr5.cpp
 )
 
 target_include_directories(bdr5_core PUBLIC src)

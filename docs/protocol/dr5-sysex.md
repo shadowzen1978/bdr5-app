@@ -61,6 +61,8 @@ The MIDI-OX stream contains 312 DT1 messages in this order:
 
 Sequence and chord messages use 242-byte payloads except their final messages. The final chord payload is 126 bytes and the final sequence payload is 116 bytes.
 
+The Phase 1 simulated DR-5 regenerates this captured panel dump byte-for-byte from the canonical memory image. That golden test covers message ordering, addresses, block sizes, payloads, checksums, and framing without claiming that the same ordering is required for host-initiated RQ1 transfers.
+
 ## Kit blocks
 
 For kit index `kk`, the captured blocks are:
@@ -90,4 +92,3 @@ MIDI real-time messages such as Active Sensing (`0xfe`) may legally appear betwe
 - Minimum reliable delay between messages. Begin write testing at no less than 25 ms.
 - Whether writes require the observed 242-byte payload boundary or merely tolerate it.
 - Cause of the kit note-assignment discrepancy described in the legacy-format document.
-

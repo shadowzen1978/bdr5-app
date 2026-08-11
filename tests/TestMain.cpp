@@ -2,9 +2,11 @@
 #include "files/LegacyFile.h"
 #include "files/SysExFile.h"
 #include "protocol/RolandSysEx.h"
+#include "protocol/Dr5Dump.h"
 #include "protocol/ReadSession.h"
 #include "protocol/SysExStreamParser.h"
 #include "transport/SimulatedMidiTransport.h"
+#include "transport/SimulatedDr5.h"
 
 #include <algorithm>
 #include <array>
@@ -251,6 +253,11 @@ void testReferenceRegionsAndLegacyEquivalence()
         }
     }
     REQUIRE(noteValueMismatches == 135U);
+
+    const transport::SimulatedDr5 simulated(dumpImage, 0x09);
+    const auto regeneratedMessages = simulated.makePanelBulkDump();
+    REQUIRE(regeneratedMessages.size() == 312U);
+    REQUIRE(files::serializeConcatenatedSysEx(regeneratedMessages) == syxBytes);
     REQUIRE(files::serializeLegacyFile(legacyDocument) == legacyBytes);
 
     for (std::size_t i = 0; i < legacyDocument.image.kits.size(); ++i) {
@@ -258,6 +265,13 @@ void testReferenceRegionsAndLegacyEquivalence()
             legacyDocument.image.kits[i], legacyDocument.kitTemplates[i]);
         REQUIRE(converted == legacyDocument.kitTemplates[i]);
     }
+
+    auto editedDocument = legacyDocument;
+    editedDocument.image.kits[0][129] = 0x01;
+    editedDocument.image.kits[0][130] = 0x00;
+    const auto editedBytes = files::serializeLegacyFile(editedDocument);
+    const auto reopened = files::parseLegacyFile(editedBytes);
+    REQUIRE(reopened.image == editedDocument.image);
 }
 
 void testAllLegacyFilesRoundTrip()
