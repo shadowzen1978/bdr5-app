@@ -175,7 +175,7 @@ This combines the original research and simulator phases.
 
 Branch: `phase/02-windows-backup`
 
-Status: simulator-backed implementation complete; physical Roland UM-ONE setup reads pass. Direct RQ1 does not initiate chord or sequence bulk transfer, so passive panel-initiated FULL/SEQUENCE/SETUP capture is implemented and awaiting hardware validation.
+Status: simulator-backed implementation complete; physical Roland UM-ONE setup reads and passive panel-initiated FULL/SEQUENCE/SETUP captures pass. Direct RQ1 does not initiate chord or sequence bulk transfer. Repeatability and remaining error-path hardware checks are pending.
 
 ### Deliverables
 

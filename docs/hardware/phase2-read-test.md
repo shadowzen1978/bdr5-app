@@ -72,3 +72,13 @@ The earlier host-initiated diagnostic procedure is retained below for protocol r
 - A bounded 242-byte chord request at `30 00 00` also received no response on either attempt. The exported trace is `data/DR5-transfer-trace.txt` (local diagnostic artifact).
 - The diagnostic reader now marks Chords unavailable and continues to the 179 sequence requests. It refuses to commit the resulting incomplete image as a valid backup. Sequence continuation, complete backup alternatives, repeatability, wrong-ID, and disconnect retests remain pending.
 - Sequence continuation reached `20 00 00`, but both bounded 242-byte RQ1 attempts also received no response. The trace is `data/DR5-transfer-trace 2.txt` (local diagnostic artifact). Kits and setup therefore support direct RQ1 under the tested conditions, while the captured chord and sequence bulk regions require a different initiation workflow or request mapping.
+
+### 2026-08-10 - Passive panel dumps
+
+- FULL passed: `data/DR5-panel-full-20260810-231629.syx`, 51,892 file bytes, 312 checksum-valid DT1 messages, and 48,772 payload bytes. SHA-256: `b33ddae0699740004ac4a1f48d45454462a6cb85321acb5669f7a480f2c41ec4`.
+- SEQUENCE passed: `data/DR5-panel-sequence-20260810-231749.syx`, 44,982 file bytes, 179 messages, and 43,192 payload bytes. SHA-256: `307c89509fa646e3ae1cf3eaf3b1992ef40db37618c349a1e449cdf88d3448f8`.
+- SETUP passed: `data/DR5-panel-setup-20260810-231832.syx`, 34 file bytes, one message, and 24 payload bytes. SHA-256: `c307a66f881fa8aa288b3d8f1262fd136f698c47e50ba6725d701206b39e4927`.
+- Standalone SEQUENCE is byte-identical to the sequence suffix of the new FULL capture. Standalone SETUP is byte-identical to the setup message in FULL.
+- Compared with the earlier MIDI-OX `backup1.syx`, the new FULL capture has the same framing, message map, device ID, kits, setup, and all sequence bytes. Only chord address `30 00 31` differs: old value `0x00`, current value `0x01`. This is consistent with one changed device-state byte, not a transfer-integrity failure.
+- No MIDI was sent by any passive receiver. Each file was written to a temporary path, reopened, byte-verified, and atomically committed.
+- Still pending after the break: repeat unchanged FULL captures, wrong-ID passive filtering, mid-dump disconnect/stall behavior, and export/validation of `.dr5x` from a received FULL image.

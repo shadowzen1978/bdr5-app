@@ -96,6 +96,8 @@ The first sequence RQ1 at `20 00 00` with size 242 also received no response on 
 
 The DR-5 panel exposes `FULL`, `SEQUENCE`, and `SETUP` dump commands. Phase 2 includes a passive receiver for each option. It sends no MIDI, waits indefinitely for the first matching DT1 message so the user has time to operate the panel, then enforces known address continuity, message count, payload length, checksums, and a five-second inter-message stall timeout. A FULL capture must reconstruct the complete canonical image before it can be treated as a backup.
 
+All three passive modes passed their first Windows 10/Roland UM-ONE hardware capture. FULL produced the expected 312 messages and 48,772 payload bytes; SEQUENCE produced the expected 179 messages and 43,192 payload bytes; SETUP produced one 24-byte message. The standalone SEQUENCE and SETUP streams are byte-identical to their corresponding messages in the new FULL capture.
+
 - Whether every observed 242-byte dump boundary is required for RQ1, or only an upper-bound constraint.
 - Response-completion behavior for RQ1 requests.
 - Required timeout and retry policy with the Roland UM-ONE.
