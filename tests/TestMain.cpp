@@ -411,16 +411,19 @@ void testFullBackupSessionAgainstSimulator()
         REQUIRE(handledRequests < midi.sentMessages().size());
         const auto request = protocol::parseMessage(midi.sentMessages()[handledRequests++]);
         REQUIRE(request.command == protocol::kRq1Command);
+        REQUIRE(request.data.size() == 3U);
+        const protocol::Address requestSize {{request.data[0], request.data[1], request.data[2]}};
+        REQUIRE(requestSize.value() <= protocol::kObservedBulkPayloadSize);
         for (const auto& response : device.respondToRq1(request))
             session.onMessage(response);
     }
 
     REQUIRE(session.state() == app::BackupState::complete);
-    REQUIRE(session.requestCount() == 131U);
+    REQUIRE(session.requestCount() == 312U);
     REQUIRE(session.completedRequests() == session.requestCount());
     REQUIRE(session.progress() == 1.0);
     REQUIRE(session.image() == expected);
-    REQUIRE(midi.sentMessages().size() == 131U);
+    REQUIRE(midi.sentMessages().size() == 312U);
     REQUIRE(session.trace().events().size() > midi.sentMessages().size());
     REQUIRE(session.trace().toText().find("Full read complete") != std::string::npos);
 }

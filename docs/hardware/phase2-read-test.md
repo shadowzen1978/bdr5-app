@@ -57,4 +57,5 @@ This procedure is read-only. The Phase 2 application can send Roland RQ1 (`0x11`
 - App baseline: Phase 2 commit `d779410`.
 - Result: pass. The app reported `Connection test passed: received the complete 24-byte setup block.`
 - This verifies physical port opening, displayed-to-wire device-ID handling for the selected ID, RQ1 transmission, DT1 parsing/checksum validation, and setup response completion.
-- Complete backup, repeatability, wrong-ID, and disconnect tests remain pending.
+- First complete-backup attempt: safely failed at 10% after all kits and setup completed. The DR-5 did not answer a single 852-byte chord RQ1, establishing that the initial whole-region request was not accepted under the tested conditions. No final or partial backup was committed.
+- The reader was revised to issue 312 RQ1 requests aligned to the captured maximum 242-byte response chunks. Complete backup, repeatability, wrong-ID, and disconnect retests remain pending.

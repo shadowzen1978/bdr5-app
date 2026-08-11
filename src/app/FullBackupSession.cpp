@@ -1,5 +1,7 @@
 #include "app/FullBackupSession.h"
 
+#include "protocol/Dr5Dump.h"
+
 #include <algorithm>
 #include <array>
 #include <iomanip>
@@ -58,7 +60,7 @@ FullBackupSession::FullBackupSession(transport::MidiTransport& transport,
 std::vector<FullBackupSession::Request> FullBackupSession::makeRequests()
 {
     std::vector<Request> requests;
-    requests.reserve(domain::kUserKitCount * kKitBlocks.size() + 3U);
+    requests.reserve(312U);
     for (std::size_t kit = 0; kit < domain::kUserKitCount; ++kit) {
         for (const auto& block : kKitBlocks) {
             requests.push_back({{{static_cast<protocol::Byte>(kit), block.suffix[0],
@@ -69,10 +71,23 @@ std::vector<FullBackupSession::Request> FullBackupSession::makeRequests()
     }
     requests.push_back({{{0x10, 0x00, 0x00}}, domain::kSetupSize, Target::setup,
                         0, 0, "Setup"});
-    requests.push_back({{{0x30, 0x00, 0x00}}, domain::kChordSize, Target::chord,
-                        0, 0, "Chords"});
-    requests.push_back({{{0x20, 0x00, 0x00}}, domain::kSequenceSize, Target::sequence,
-                        0, 0, "Sequences"});
+
+    const auto appendChunked = [&requests](protocol::Address start, std::size_t size,
+                                            Target target, const char* label) {
+        std::size_t offset = 0;
+        std::size_t part = 1;
+        while (offset < size) {
+            const auto chunk = std::min(protocol::kObservedBulkPayloadSize, size - offset);
+            requests.push_back({start.added(static_cast<std::uint32_t>(offset)), chunk,
+                                target, 0, offset, std::string(label) + " part "
+                                + std::to_string(part)});
+            offset += chunk;
+            ++part;
+        }
+    };
+    appendChunked({{0x30, 0x00, 0x00}}, domain::kChordSize, Target::chord, "Chords");
+    appendChunked({{0x20, 0x00, 0x00}}, domain::kSequenceSize, Target::sequence,
+                  "Sequences");
     return requests;
 }
 
@@ -135,10 +150,12 @@ void FullBackupSession::finishRequest()
         std::copy(data.begin(), data.end(), image_.setup.begin());
         break;
     case Target::chord:
-        std::copy(data.begin(), data.end(), image_.chord.begin());
+        std::copy(data.begin(), data.end(), image_.chord.begin()
+                  + static_cast<std::ptrdiff_t>(request.targetOffset));
         break;
     case Target::sequence:
-        std::copy(data.begin(), data.end(), image_.sequence.begin());
+        std::copy(data.begin(), data.end(), image_.sequence.begin()
+                  + static_cast<std::ptrdiff_t>(request.targetOffset));
         break;
     }
 

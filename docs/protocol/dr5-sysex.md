@@ -86,9 +86,11 @@ MIDI real-time messages such as Active Sensing (`0xfe`) may legally appear betwe
 
 ## Unresolved hardware questions
 
-The Phase 2 prototype requests each of the 128 known kit blocks separately, followed by setup, the complete chord region, and the complete sequence region: 131 RQ1 requests and 48,772 response bytes. This is a conservative implementation hypothesis covered by deterministic simulation, not yet a captured hardware fact.
+The first Phase 2 hardware attempt successfully read the 128 known kit blocks and setup, then timed out at exactly 4,728 of 48,772 bytes when it requested the complete 852-byte chord region in one RQ1. This shows the DR-5 does not answer that oversized request under the tested conditions.
 
-- Exact RQ1 request boundaries for each complete region.
+The revised reader uses one RQ1 for every observed response boundary: 128 kit blocks, setup, four chord chunks, and 179 sequence chunks. The resulting 312 RQ1 requests use at most 242 data bytes each and align exactly with the captured 312-message dump map. Hardware retest is pending.
+
+- Whether every observed 242-byte dump boundary is required for RQ1, or only an upper-bound constraint.
 - Response-completion behavior for RQ1 requests.
 - Required timeout and retry policy with the Roland UM-ONE.
 - Minimum reliable delay between messages. Begin write testing at no less than 25 ms.
