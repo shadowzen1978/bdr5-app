@@ -1,0 +1,64 @@
+#pragma once
+
+#include "protocol/RolandSysEx.h"
+#include "transport/MidiTransport.h"
+
+#include <chrono>
+#include <cstddef>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace bdr5::protocol {
+
+class Clock {
+public:
+    using TimePoint = std::chrono::milliseconds;
+    virtual ~Clock() = default;
+    [[nodiscard]] virtual TimePoint now() const = 0;
+};
+
+enum class ReadState { idle, waiting, complete, failed, cancelled };
+
+class ReadSession {
+public:
+    struct Options {
+        std::chrono::milliseconds timeout {1000};
+        unsigned maximumRetries = 1;
+    };
+
+    ReadSession(transport::MidiTransport& transport, const Clock& clock,
+                Byte wireDeviceId, Address start, std::size_t size, Options options);
+
+    void start();
+    void onMessage(const Message& message);
+    void tick();
+    void cancel();
+    void onDisconnect();
+
+    [[nodiscard]] ReadState state() const { return state_; }
+    [[nodiscard]] std::span<const Byte> data() const { return data_; }
+    [[nodiscard]] unsigned attempts() const { return attempts_; }
+    [[nodiscard]] unsigned duplicates() const { return duplicates_; }
+    [[nodiscard]] const std::string& error() const { return error_; }
+
+private:
+    void sendRequest();
+    void fail(std::string reason);
+
+    transport::MidiTransport& transport_;
+    const Clock& clock_;
+    Byte wireDeviceId_;
+    Address start_;
+    std::size_t size_;
+    Options options_;
+    ReadState state_ = ReadState::idle;
+    Clock::TimePoint lastProgress_ {};
+    std::vector<Byte> data_;
+    unsigned attempts_ = 0;
+    unsigned duplicates_ = 0;
+    std::string error_;
+};
+
+} // namespace bdr5::protocol
+

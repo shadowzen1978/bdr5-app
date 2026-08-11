@@ -1,0 +1,50 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 22,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "windows-debug",
+      "displayName": "Windows Debug",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/windows-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "BUILD_TESTING": "ON",
+        "BDR5_BUILD_JUCE_APP": "OFF"
+      }
+    },
+    {
+      "name": "windows-juce-debug",
+      "displayName": "Windows JUCE Debug",
+      "inherits": "windows-debug",
+      "binaryDir": "${sourceDir}/build/windows-juce-debug",
+      "cacheVariables": {
+        "BDR5_BUILD_JUCE_APP": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "windows-debug",
+      "configurePreset": "windows-debug"
+    },
+    {
+      "name": "windows-juce-debug",
+      "configurePreset": "windows-juce-debug"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "windows-debug",
+      "configurePreset": "windows-debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}
+

@@ -9,3 +9,43 @@ I am pasting screenshots of the old-app running under the VM to get a sense of i
 In the hardware info dir is a hi-res picture of the device and its associated manuals.  These are image scans in a pdf document so will need to be OCRed for content.
 
 Due to age and quality of the manuals, I intend to put much of this content into the new app for reference, in the form of an html manual.
+
+## Development status
+
+Phase 1 is in progress on the protocol and headless core. See `PLAN.md` for the roadmap and `AGENTS.md` for repository working rules.
+
+The current core can validate the reference SysEx dump, decode complete dump regions, import all supplied Dr5Doc backups, and round-trip every legacy file byte-for-byte. It does not communicate with hardware or write to the DR-5 yet.
+
+## Building Phase 1
+
+Requirements:
+
+- CMake 3.22 or newer
+- A C++20 compiler
+- Ninja or another CMake-supported build tool
+- Windows 10/11 for the initial supported build
+
+Run these commands from a Visual Studio Developer PowerShell or Developer Command Prompt:
+
+```powershell
+cmake --preset windows-debug
+cmake --build --preset windows-debug
+ctest --preset windows-debug
+```
+
+The optional JUCE 8 desktop shell is configured separately because the protocol tests do not need GUI or audio dependencies:
+
+```powershell
+cmake --preset windows-juce-debug
+cmake --build --preset windows-juce-debug
+```
+
+## Headless inspection
+
+```powershell
+build/windows-debug/bdr5_cli.exe validate sysex_dumps/backup1.syx
+build/windows-debug/bdr5_cli.exe inspect sysex_dumps/backup1.syx
+build/windows-debug/bdr5_cli.exe inspect data/backup1.dr5
+```
+
+The build directory is ignored and source fixtures are never modified.

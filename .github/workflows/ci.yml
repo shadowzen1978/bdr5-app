@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "phase/**"
+  pull_request:
+
+jobs:
+  windows-core:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build/ci
+          -DBUILD_TESTING=ON
+          -DBDR5_BUILD_JUCE_APP=OFF
+
+      - name: Build
+        run: cmake --build build/ci --config Debug --parallel
+
+      - name: Test
+        run: ctest --test-dir build/ci -C Debug --output-on-failure
