@@ -1,3 +1,4 @@
+#include "app/FullBackupSession.h"
 #include "domain/MemoryImage.h"
 #include "files/AtomicFile.h"
 #include "files/Dr5xArchive.h"
@@ -393,6 +394,68 @@ void testAtomicSaveAndFailures()
     }
 }
 
+void testFullBackupSessionAgainstSimulator()
+{
+    using namespace bdr5;
+    const auto root = std::filesystem::path(BDR5_SOURCE_DIR);
+    const auto syx = files::readBinaryFile(root / "sysex_dumps" / "backup1.syx");
+    const auto expected = domain::fromFullDump(files::parseConcatenatedSysEx(syx));
+    transport::SimulatedMidiTransport midi;
+    transport::SimulatedDr5 device(expected, 0x09);
+    FakeClock clock;
+    app::FullBackupSession session(midi, clock, 0x09, {{100ms}, 1});
+    session.start();
+
+    std::size_t handledRequests = 0;
+    while (session.state() == app::BackupState::reading) {
+        REQUIRE(handledRequests < midi.sentMessages().size());
+        const auto request = protocol::parseMessage(midi.sentMessages()[handledRequests++]);
+        REQUIRE(request.command == protocol::kRq1Command);
+        for (const auto& response : device.respondToRq1(request))
+            session.onMessage(response);
+    }
+
+    REQUIRE(session.state() == app::BackupState::complete);
+    REQUIRE(session.requestCount() == 131U);
+    REQUIRE(session.completedRequests() == session.requestCount());
+    REQUIRE(session.progress() == 1.0);
+    REQUIRE(session.image() == expected);
+    REQUIRE(midi.sentMessages().size() == 131U);
+    REQUIRE(session.trace().events().size() > midi.sentMessages().size());
+    REQUIRE(session.trace().toText().find("Full read complete") != std::string::npos);
+}
+
+void testFullBackupSessionSafeFailures()
+{
+    using namespace bdr5;
+    FakeClock clock;
+    transport::SimulatedMidiTransport midi;
+    app::FullBackupSession wrongId(midi, clock, 0x08, {{10ms}, 0});
+    wrongId.start();
+    clock.advance(10ms);
+    wrongId.tick();
+    REQUIRE(wrongId.state() == app::BackupState::failed);
+    REQUIRE(wrongId.error().find("timed out") != std::string::npos);
+    for (const auto& bytes : midi.sentMessages())
+        REQUIRE(protocol::parseMessage(bytes).command == protocol::kRq1Command);
+
+    midi.clearSentMessages();
+    midi.reconnect();
+    app::FullBackupSession cancelled(midi, clock, 0x09, {{10ms}, 0});
+    cancelled.start();
+    cancelled.cancel();
+    REQUIRE(cancelled.state() == app::BackupState::cancelled);
+
+    midi.reconnect();
+    app::FullBackupSession disconnected(midi, clock, 0x09, {{10ms}, 0});
+    disconnected.start();
+    midi.disconnect();
+    disconnected.onDisconnect();
+    REQUIRE(disconnected.state() == app::BackupState::failed);
+    REQUIRE(disconnected.error().find("disconnected") != std::string::npos);
+    requireThrows([&] { static_cast<void>(disconnected.image()); });
+}
+
 } // namespace
 
 int main()
@@ -411,6 +474,8 @@ int main()
         {"SHA-256 known answer", testSha256KnownAnswer},
         {"DR5X archive round trip and corruption", testDr5xArchiveRoundTripAndCorruption},
         {"atomic save and failures", testAtomicSaveAndFailures},
+        {"full backup session against simulator", testFullBackupSessionAgainstSimulator},
+        {"full backup session safe failures", testFullBackupSessionSafeFailures},
     };
 
     int failures = 0;

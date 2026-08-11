@@ -17,6 +17,8 @@ public:
 
     [[nodiscard]] const domain::MemoryImage& image() const { return image_; }
     [[nodiscard]] std::vector<protocol::Message> makePanelBulkDump() const;
+    [[nodiscard]] std::vector<protocol::Message>
+    respondToRq1(const protocol::Message& request) const;
 
 private:
     domain::MemoryImage image_;

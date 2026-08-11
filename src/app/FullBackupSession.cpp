@@ -1,0 +1,217 @@
+#include "app/FullBackupSession.h"
+
+#include <algorithm>
+#include <array>
+#include <iomanip>
+#include <sstream>
+#include <stdexcept>
+
+namespace bdr5::app {
+namespace {
+
+struct KitBlock {
+    std::array<protocol::Byte, 2> suffix;
+    std::size_t wireOffset;
+    std::size_t size;
+    const char* name;
+};
+
+constexpr std::array<KitBlock, 8> kKitBlocks {{
+    {{{0x00, 0x00}}, 0, 66, "instruments"},
+    {{{0x01, 0x00}}, 66, 60, "pitch"},
+    {{{0x02, 0x1e}}, 126, 3, "octave"},
+    {{{0x03, 0x00}}, 129, 60, "notes"},
+    {{{0x04, 0x00}}, 189, 33, "levels"},
+    {{{0x05, 0x00}}, 222, 33, "pan"},
+    {{{0x06, 0x00}}, 255, 33, "decay"},
+    {{{0x07, 0x00}}, 288, 6, "name"},
+}};
+
+constexpr std::size_t kTotalPayloadBytes = domain::kUserKitCount * domain::kWireKitSize
+                                         + domain::kSetupSize + domain::kChordSize
+                                         + domain::kSequenceSize;
+
+std::string addressText(protocol::Address address)
+{
+    std::ostringstream output;
+    output << std::hex << std::setfill('0') << std::setw(2)
+           << static_cast<unsigned>(address.bytes[0]) << ' ' << std::setw(2)
+           << static_cast<unsigned>(address.bytes[1]) << ' ' << std::setw(2)
+           << static_cast<unsigned>(address.bytes[2]);
+    return output.str();
+}
+
+} // namespace
+
+FullBackupSession::FullBackupSession(transport::MidiTransport& transport,
+                                     const protocol::Clock& clock,
+                                     protocol::Byte wireDeviceId,
+                                     protocol::ReadSession::Options options)
+    : transport_(transport), clock_(clock), wireDeviceId_(wireDeviceId), options_(options),
+      requests_(makeRequests())
+{
+    static_cast<void>(protocol::wireDeviceIdToDisplayed(wireDeviceId));
+    image_.sequence.resize(domain::kSequenceSize);
+    image_.chord.resize(domain::kChordSize);
+}
+
+std::vector<FullBackupSession::Request> FullBackupSession::makeRequests()
+{
+    std::vector<Request> requests;
+    requests.reserve(domain::kUserKitCount * kKitBlocks.size() + 3U);
+    for (std::size_t kit = 0; kit < domain::kUserKitCount; ++kit) {
+        for (const auto& block : kKitBlocks) {
+            requests.push_back({{{static_cast<protocol::Byte>(kit), block.suffix[0],
+                                  block.suffix[1]}}, block.size, Target::kit, kit,
+                                block.wireOffset, "Kit " + std::to_string(kit + 1U)
+                                + " " + block.name});
+        }
+    }
+    requests.push_back({{{0x10, 0x00, 0x00}}, domain::kSetupSize, Target::setup,
+                        0, 0, "Setup"});
+    requests.push_back({{{0x30, 0x00, 0x00}}, domain::kChordSize, Target::chord,
+                        0, 0, "Chords"});
+    requests.push_back({{{0x20, 0x00, 0x00}}, domain::kSequenceSize, Target::sequence,
+                        0, 0, "Sequences"});
+    return requests;
+}
+
+void FullBackupSession::start()
+{
+    if (state_ != BackupState::idle)
+        throw protocol::ProtocolError("backup session has already been started");
+    state_ = BackupState::reading;
+    trace_.add(clock_.now(), TraceDirection::diagnostic, "Full read started");
+    beginRequest();
+}
+
+void FullBackupSession::beginRequest()
+{
+    const auto& request = requests_.at(requestIndex_);
+    current_ = std::make_unique<protocol::ReadSession>(
+        transport_, clock_, wireDeviceId_, request.address, request.size, options_);
+    recordRequest("RQ1 " + request.label);
+    current_->start();
+    recordedAttempts_ = current_->attempts();
+    syncFailure();
+}
+
+void FullBackupSession::recordRequest(std::string description)
+{
+    const auto& request = requests_.at(requestIndex_);
+    const auto message = protocol::makeRq1(
+        wireDeviceId_, request.address,
+        protocol::Address::fromValue(static_cast<std::uint32_t>(request.size)));
+    const auto bytes = protocol::serializeMessage(message);
+    trace_.add(clock_.now(), TraceDirection::sent,
+               std::move(description) + " @ " + addressText(request.address), bytes);
+}
+
+void FullBackupSession::onMessage(const protocol::Message& message)
+{
+    if (state_ != BackupState::reading)
+        return;
+    const auto bytes = protocol::serializeMessage(message);
+    trace_.add(clock_.now(), TraceDirection::received,
+               "DT1 @ " + addressText(message.address), bytes);
+    current_->onMessage(message);
+    syncFailure();
+    if (state_ == BackupState::reading
+        && current_->state() == protocol::ReadState::complete)
+        finishRequest();
+}
+
+void FullBackupSession::finishRequest()
+{
+    const auto& request = requests_.at(requestIndex_);
+    const auto data = current_->data();
+    switch (request.target) {
+    case Target::kit:
+        std::copy(data.begin(), data.end(),
+                  image_.kits[request.targetIndex].begin()
+                    + static_cast<std::ptrdiff_t>(request.targetOffset));
+        break;
+    case Target::setup:
+        std::copy(data.begin(), data.end(), image_.setup.begin());
+        break;
+    case Target::chord:
+        std::copy(data.begin(), data.end(), image_.chord.begin());
+        break;
+    case Target::sequence:
+        std::copy(data.begin(), data.end(), image_.sequence.begin());
+        break;
+    }
+
+    completedBytes_ += request.size;
+    ++requestIndex_;
+    if (requestIndex_ == requests_.size()) {
+        current_.reset();
+        state_ = BackupState::complete;
+        trace_.add(clock_.now(), TraceDirection::diagnostic, "Full read complete");
+        return;
+    }
+    beginRequest();
+}
+
+void FullBackupSession::tick()
+{
+    if (state_ != BackupState::reading)
+        return;
+    current_->tick();
+    if (current_->attempts() > recordedAttempts_) {
+        recordRequest("RQ1 retry " + std::to_string(current_->attempts() - 1U));
+        recordedAttempts_ = current_->attempts();
+    }
+    syncFailure();
+}
+
+void FullBackupSession::cancel()
+{
+    if (state_ != BackupState::reading)
+        return;
+    current_->cancel();
+    state_ = BackupState::cancelled;
+    error_.clear();
+    trace_.add(clock_.now(), TraceDirection::diagnostic, "Full read cancelled");
+}
+
+void FullBackupSession::onDisconnect()
+{
+    if (state_ != BackupState::reading)
+        return;
+    current_->onDisconnect();
+    syncFailure();
+}
+
+void FullBackupSession::syncFailure()
+{
+    if (current_ && current_->state() == protocol::ReadState::failed) {
+        state_ = BackupState::failed;
+        error_ = current_->error();
+        trace_.add(clock_.now(), TraceDirection::diagnostic, "ERROR: " + error_);
+    }
+}
+
+double FullBackupSession::progress() const
+{
+    const auto partial = current_ && state_ == BackupState::reading
+                       ? current_->data().size() : 0U;
+    return static_cast<double>(completedBytes_ + partial)
+         / static_cast<double>(kTotalPayloadBytes);
+}
+
+std::string FullBackupSession::currentRegion() const
+{
+    if (state_ != BackupState::reading)
+        return {};
+    return requests_.at(requestIndex_).label;
+}
+
+const domain::MemoryImage& FullBackupSession::image() const
+{
+    if (state_ != BackupState::complete)
+        throw std::logic_error("backup image is unavailable until the read completes");
+    return image_;
+}
+
+} // namespace bdr5::app
