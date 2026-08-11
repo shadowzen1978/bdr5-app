@@ -62,7 +62,10 @@ if(BDR5_BUILD_JUCE_APP)
         BUNDLE_ID "com.bdr5.manager"
     )
 
-    target_sources(bdr5_app PRIVATE src/ui/Main.cpp)
+    target_sources(bdr5_app PRIVATE
+        src/transport/JuceMidiTransport.cpp
+        src/ui/Main.cpp
+    )
     target_compile_features(bdr5_app PRIVATE cxx_std_20)
     target_link_libraries(bdr5_app PRIVATE
         bdr5_core
