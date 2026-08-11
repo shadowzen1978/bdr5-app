@@ -47,3 +47,14 @@ This procedure is read-only. The Phase 2 application can send Roland RQ1 (`0x11`
 - Reference comparison result.
 - Wrong-ID and disconnect error text.
 - Exported trace paths, with any unrelated personal MIDI traffic removed before sharing.
+
+## Results log
+
+### 2026-08-10 - Initial connection gate
+
+- Platform: Windows 10.
+- Interface: Roland UM-ONE, selected for both MIDI input and output.
+- App baseline: Phase 2 commit `d779410`.
+- Result: pass. The app reported `Connection test passed: received the complete 24-byte setup block.`
+- This verifies physical port opening, displayed-to-wire device-ID handling for the selected ID, RQ1 transmission, DT1 parsing/checksum validation, and setup response completion.
+- Complete backup, repeatability, wrong-ID, and disconnect tests remain pending.

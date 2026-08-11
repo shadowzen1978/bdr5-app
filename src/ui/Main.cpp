@@ -50,15 +50,116 @@ std::vector<bdr5::protocol::Byte> textBytes(const std::string& text)
     return {text.begin(), text.end()};
 }
 
+class CompactLookAndFeel final : public juce::LookAndFeel_V4 {
+public:
+    void drawButtonBackground(juce::Graphics& graphics, juce::Button& button,
+                              const juce::Colour& background,
+                              bool highlighted, bool down) override
+    {
+        constexpr float cornerRadius = 3.0f; // JUCE V4 default: 6 px.
+        const auto bounds = button.getLocalBounds().toFloat().reduced(0.5f);
+        auto colour = background
+            .withMultipliedSaturation(button.hasKeyboardFocus(true) ? 1.3f : 0.9f)
+            .withMultipliedAlpha(button.isEnabled() ? 1.0f : 0.5f);
+        if (down || highlighted)
+            colour = colour.contrasting(down ? 0.2f : 0.05f);
+        graphics.setColour(colour);
+
+        const auto flatLeft = button.isConnectedOnLeft();
+        const auto flatRight = button.isConnectedOnRight();
+        const auto flatTop = button.isConnectedOnTop();
+        const auto flatBottom = button.isConnectedOnBottom();
+        if (flatLeft || flatRight || flatTop || flatBottom) {
+            juce::Path path;
+            path.addRoundedRectangle(bounds.getX(), bounds.getY(), bounds.getWidth(),
+                                     bounds.getHeight(), cornerRadius, cornerRadius,
+                                     !(flatLeft || flatTop), !(flatRight || flatTop),
+                                     !(flatLeft || flatBottom), !(flatRight || flatBottom));
+            graphics.fillPath(path);
+            graphics.setColour(button.findColour(juce::ComboBox::outlineColourId));
+            graphics.strokePath(path, juce::PathStrokeType(1.0f));
+            return;
+        }
+        graphics.fillRoundedRectangle(bounds, cornerRadius);
+        graphics.setColour(button.findColour(juce::ComboBox::outlineColourId));
+        graphics.drawRoundedRectangle(bounds, cornerRadius, 1.0f);
+    }
+
+    void drawComboBox(juce::Graphics& graphics, int width, int height, bool,
+                      int, int, int, int, juce::ComboBox& box) override
+    {
+        constexpr float cornerRadius = 1.5f; // JUCE V4 default: 3 px.
+        const juce::Rectangle<int> bounds(0, 0, width, height);
+        graphics.setColour(box.findColour(juce::ComboBox::backgroundColourId));
+        graphics.fillRoundedRectangle(bounds.toFloat(), cornerRadius);
+        graphics.setColour(box.findColour(juce::ComboBox::outlineColourId));
+        graphics.drawRoundedRectangle(bounds.toFloat().reduced(0.5f), cornerRadius, 1.0f);
+
+        const juce::Rectangle<int> arrow(width - 30, 0, 20, height);
+        juce::Path path;
+        path.startNewSubPath(static_cast<float>(arrow.getX()) + 3.0f,
+                             static_cast<float>(arrow.getCentreY()) - 2.0f);
+        path.lineTo(static_cast<float>(arrow.getCentreX()),
+                    static_cast<float>(arrow.getCentreY()) + 3.0f);
+        path.lineTo(static_cast<float>(arrow.getRight()) - 3.0f,
+                    static_cast<float>(arrow.getCentreY()) - 2.0f);
+        graphics.setColour(box.findColour(juce::ComboBox::arrowColourId)
+                               .withAlpha(box.isEnabled() ? 0.9f : 0.2f));
+        graphics.strokePath(path, juce::PathStrokeType(2.0f));
+    }
+
+    void drawTickBox(juce::Graphics& graphics, juce::Component& component,
+                     float x, float y, float width, float height, bool ticked,
+                     bool, bool, bool) override
+    {
+        const juce::Rectangle<float> bounds(x, y, width, height);
+        graphics.setColour(component.findColour(juce::ToggleButton::tickDisabledColourId));
+        graphics.drawRoundedRectangle(bounds, 2.0f, 1.0f); // JUCE V4 default: 4 px.
+        if (ticked) {
+            graphics.setColour(component.findColour(juce::ToggleButton::tickColourId));
+            const auto tick = getTickShape(0.75f);
+            graphics.fillPath(tick, tick.getTransformToScaleToFit(bounds.reduced(4, 5), false));
+        }
+    }
+
+    void drawProgressBar(juce::Graphics& graphics, juce::ProgressBar& bar,
+                         int width, int height, double progress,
+                         const juce::String& text) override
+    {
+        if (width == height || progress < 0.0 || progress > 1.0) {
+            juce::LookAndFeel_V4::drawProgressBar(graphics, bar, width, height, progress, text);
+            return;
+        }
+        const auto background = bar.findColour(juce::ProgressBar::backgroundColourId);
+        const auto foreground = bar.findColour(juce::ProgressBar::foregroundColourId);
+        auto bounds = bar.getLocalBounds().toFloat();
+        const auto cornerRadius = static_cast<float>(height) * 0.25f;
+        graphics.setColour(background);
+        graphics.fillRoundedRectangle(bounds, cornerRadius);
+        juce::Path clip;
+        clip.addRoundedRectangle(bounds, cornerRadius);
+        graphics.reduceClipRegion(clip);
+        bounds.setWidth(bounds.getWidth() * static_cast<float>(progress));
+        graphics.setColour(foreground);
+        graphics.fillRoundedRectangle(bounds, cornerRadius);
+        if (text.isNotEmpty()) {
+            graphics.setColour(juce::Colour::contrasting(background, foreground));
+            graphics.setFont(static_cast<float>(height) * 0.6f);
+            graphics.drawText(text, 0, 0, width, height, juce::Justification::centred, false);
+        }
+    }
+};
+
 class MainComponent final : public juce::Component,
                             private juce::Timer {
 public:
     MainComponent()
         : progressBar_(progressValue_)
     {
+        setLookAndFeel(&lookAndFeel_);
         title_.setText("BOSS DR-5 Read-Only Backup", juce::dontSendNotification);
         title_.setFont(juce::FontOptions(22.0f, juce::Font::bold));
-        safety_.setText("READ ONLY — Stop DR-5 playback before any connection test or backup.",
+        safety_.setText("READ ONLY | Stop DR-5 playback before any connection test or backup.",
                         juce::dontSendNotification);
         safety_.setColour(juce::Label::textColourId, juce::Colours::orange);
 
@@ -117,6 +218,7 @@ public:
     {
         stopTimer();
         transport_.close();
+        setLookAndFeel(nullptr);
     }
 
     void resized() override
@@ -498,6 +600,7 @@ private:
     juce::File pendingBackup_;
     bool backupHandled_ = false;
     double progressValue_ = 0.0;
+    CompactLookAndFeel lookAndFeel_;
 
     juce::Label title_, safety_, inputLabel_, outputLabel_, deviceIdLabel_;
     juce::ComboBox input_, output_, deviceId_;
