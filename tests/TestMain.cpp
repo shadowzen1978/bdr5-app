@@ -1,4 +1,5 @@
 #include "app/FullBackupSession.h"
+#include "app/PanelDumpReceiver.h"
 #include "domain/MemoryImage.h"
 #include "files/AtomicFile.h"
 #include "files/Dr5xArchive.h"
@@ -497,6 +498,81 @@ void testFullBackupSessionSkipsUnavailableChords()
     requireThrows([&] { static_cast<void>(session.image()); });
 }
 
+void testTransferTraceUsesRelativeTime()
+{
+    bdr5::app::TransferTrace trace;
+    trace.add(bdr5::protocol::Clock::TimePoint {12'345},
+              bdr5::app::TraceDirection::diagnostic, "start");
+    trace.add(bdr5::protocol::Clock::TimePoint {12'387},
+              bdr5::app::TraceDirection::diagnostic, "later");
+    const auto text = trace.toText();
+    REQUIRE(text.find("[+0 ms] INFO start") != std::string::npos);
+    REQUIRE(text.find("[+42 ms] INFO later") != std::string::npos);
+    REQUIRE(text.find("12345 ms") == std::string::npos);
+}
+
+void testPassivePanelDumpReceivers()
+{
+    using namespace bdr5;
+    const auto root = std::filesystem::path(BDR5_SOURCE_DIR);
+    const auto syx = files::readBinaryFile(root / "sysex_dumps" / "backup1.syx");
+    const auto messages = files::parseConcatenatedSysEx(syx);
+    const auto expected = domain::fromFullDump(messages);
+    FakeClock clock;
+
+    app::PanelDumpReceiver full(clock, 0x09, app::PanelDumpKind::full);
+    full.start();
+    full.onMessage(protocol::makeDt1(0x08, {{0x10, 0, 0}}, expected.setup));
+    REQUIRE(full.payloadBytes() == 0U);
+    for (const auto& message : messages)
+        full.onMessage(message);
+    REQUIRE(full.state() == app::PanelDumpState::complete);
+    REQUIRE(full.progress() == 1.0);
+    REQUIRE(full.image() == expected);
+    REQUIRE(full.serializedSysEx() == syx);
+    REQUIRE(full.trace().toText().find("no MIDI sent") != std::string::npos);
+
+    app::PanelDumpReceiver sequence(clock, 0x09, app::PanelDumpKind::sequence);
+    sequence.start();
+    for (std::size_t i = 133; i < messages.size(); ++i)
+        sequence.onMessage(messages[i]);
+    REQUIRE(sequence.state() == app::PanelDumpState::complete);
+    REQUIRE(sequence.payloadBytes() == domain::kSequenceSize);
+    REQUIRE(sequence.messages().size() == 179U);
+    requireThrows([&] { static_cast<void>(sequence.image()); });
+
+    app::PanelDumpReceiver setup(clock, 0x09, app::PanelDumpKind::setup);
+    setup.start();
+    setup.onMessage(messages[128]);
+    REQUIRE(setup.state() == app::PanelDumpState::complete);
+    REQUIRE(setup.messages().size() == 1U);
+}
+
+void testPassivePanelDumpStallAndCancel()
+{
+    using namespace bdr5;
+    const auto root = std::filesystem::path(BDR5_SOURCE_DIR);
+    const auto messages = files::parseConcatenatedSysEx(
+        files::readBinaryFile(root / "sysex_dumps" / "backup1.syx"));
+    FakeClock clock;
+    app::PanelDumpReceiver stalled(clock, 0x09, app::PanelDumpKind::sequence, 50ms);
+    stalled.start();
+    clock.advance(500ms);
+    stalled.tick();
+    REQUIRE(stalled.state() == app::PanelDumpState::receiving);
+    stalled.onMessage(messages[133]);
+    clock.advance(50ms);
+    stalled.tick();
+    REQUIRE(stalled.state() == app::PanelDumpState::failed);
+    REQUIRE(stalled.error().find("stalled") != std::string::npos);
+    requireThrows([&] { static_cast<void>(stalled.serializedSysEx()); });
+
+    app::PanelDumpReceiver cancelled(clock, 0x09, app::PanelDumpKind::full);
+    cancelled.start();
+    cancelled.cancel();
+    REQUIRE(cancelled.state() == app::PanelDumpState::cancelled);
+}
+
 } // namespace
 
 int main()
@@ -518,6 +594,9 @@ int main()
         {"full backup session against simulator", testFullBackupSessionAgainstSimulator},
         {"full backup session safe failures", testFullBackupSessionSafeFailures},
         {"full backup session skips unavailable chords", testFullBackupSessionSkipsUnavailableChords},
+        {"transfer trace uses relative time", testTransferTraceUsesRelativeTime},
+        {"passive panel dump receivers", testPassivePanelDumpReceivers},
+        {"passive panel dump stall and cancel", testPassivePanelDumpStallAndCancel},
     };
 
     int failures = 0;

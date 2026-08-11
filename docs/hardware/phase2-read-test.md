@@ -21,6 +21,17 @@ This procedure is read-only. The Phase 2 application can send Roland RQ1 (`0x11`
 
 ## Complete backup and repeatability
 
+The preferred test is now the DR-5's panel-initiated dump because direct RQ1 did not initiate chord or sequence transfer.
+
+1. In the app, select panel dump type `FULL` and choose **Receive device dump**.
+2. Choose a new timestamped `.syx` path. The app is now passively armed and has sent no MIDI.
+3. On the DR-5, select its dump command, choose `FULL`, and execute it.
+4. Pass condition: all 312 DT1 messages and 48,772 payload bytes arrive; the stream validates as a complete canonical image; the `.syx` is reopened, verified, and atomically committed.
+5. Export the timestamped transfer trace. Its header records UTC start/export times and its events use relative milliseconds.
+6. Repeat twice without changing the DR-5. Compare the three `.syx` files byte-for-byte and with `sysex_dumps/backup1.syx` when device state is unchanged.
+
+The earlier host-initiated diagnostic procedure is retained below for protocol research, but it is not currently a complete-backup path.
+
 1. Restore the correct ID and choose **Download & save backup**.
 2. Select a new timestamped `.dr5x` path. Do not select an existing file.
 3. Pass condition: all 131 requests complete, progress reaches 100%, and the saved archive reopens and validates.
@@ -60,3 +71,4 @@ This procedure is read-only. The Phase 2 application can send Roland RQ1 (`0x11`
 - First complete-backup attempt: safely failed at 10% after all kits and setup completed. The DR-5 did not answer a single 852-byte chord RQ1, establishing that the initial whole-region request was not accepted under the tested conditions. No final or partial backup was committed.
 - A bounded 242-byte chord request at `30 00 00` also received no response on either attempt. The exported trace is `data/DR5-transfer-trace.txt` (local diagnostic artifact).
 - The diagnostic reader now marks Chords unavailable and continues to the 179 sequence requests. It refuses to commit the resulting incomplete image as a valid backup. Sequence continuation, complete backup alternatives, repeatability, wrong-ID, and disconnect retests remain pending.
+- Sequence continuation reached `20 00 00`, but both bounded 242-byte RQ1 attempts also received no response. The trace is `data/DR5-transfer-trace 2.txt` (local diagnostic artifact). Kits and setup therefore support direct RQ1 under the tested conditions, while the captured chord and sequence bulk regions require a different initiation workflow or request mapping.

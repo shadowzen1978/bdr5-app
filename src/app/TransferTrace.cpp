@@ -15,11 +15,12 @@ std::string TransferTrace::toText() const
 {
     std::ostringstream output;
     output << "BDR5 transfer trace v1\n";
+    const auto origin = events_.empty() ? protocol::Clock::TimePoint {} : events_.front().time;
     for (const auto& event : events_) {
         const char* direction = event.direction == TraceDirection::sent ? "SEND"
                               : event.direction == TraceDirection::received ? "RECV"
                               : "INFO";
-        output << '[' << event.time.count() << " ms] " << direction << ' '
+        output << "[+" << (event.time - origin).count() << " ms] " << direction << ' '
                << event.description;
         if (!event.bytes.empty()) {
             output << " |" << std::hex << std::setfill('0');

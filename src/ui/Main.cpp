@@ -1,4 +1,5 @@
 #include "app/FullBackupSession.h"
+#include "app/PanelDumpReceiver.h"
 #include "files/AtomicFile.h"
 #include "files/Dr5xArchive.h"
 #include "files/LegacyFile.h"
@@ -48,6 +49,17 @@ std::string imageSummary(const bdr5::domain::MemoryImage& image)
 std::vector<bdr5::protocol::Byte> textBytes(const std::string& text)
 {
     return {text.begin(), text.end()};
+}
+
+std::unique_ptr<juce::PropertiesFile> createSettings()
+{
+    juce::PropertiesFile::Options options;
+    options.applicationName = "BDR5 Manager";
+    options.filenameSuffix = ".settings";
+    options.folderName = "BDR5 Manager";
+    options.osxLibrarySubFolder = "Application Support/BDR5 Manager";
+    options.millisecondsBeforeSaving = 0;
+    return std::make_unique<juce::PropertiesFile>(options);
 }
 
 class CompactLookAndFeel final : public juce::LookAndFeel_V4 {
@@ -184,7 +196,9 @@ public:
         cancel_.onClick = [this] {
             if (backupSession_)
                 backupSession_->cancel();
-            setStatus("Backup cancelled safely between received SysEx messages.");
+            if (panelReceiver_)
+                panelReceiver_->cancel();
+            setStatus("Receive cancelled safely between complete SysEx messages.");
             updateControls();
         };
         import_.setButtonText("Import backup...");
@@ -193,6 +207,13 @@ public:
         export_.onClick = [this] { chooseExport(); };
         exportTrace_.setButtonText("Export trace...");
         exportTrace_.onClick = [this] { chooseTraceExport(); };
+        dumpModeLabel_.setText("Panel dump", juce::dontSendNotification);
+        dumpMode_.addItem("FULL", 1);
+        dumpMode_.addItem("SEQUENCE", 2);
+        dumpMode_.addItem("SETUP", 3);
+        dumpMode_.setSelectedId(1);
+        receiveDump_.setButtonText("Receive device dump...");
+        receiveDump_.onClick = [this] { choosePanelDumpDestination(); };
 
         status_.setMultiLine(true);
         status_.setReadOnly(true);
@@ -205,7 +226,7 @@ public:
                  &title_, &safety_, &inputLabel_, &input_, &outputLabel_, &output_,
                  &deviceIdLabel_, &deviceId_, &stopped_, &refresh_, &connect_, &test_,
                  &backup_, &cancel_, &import_, &export_, &exportTrace_, &progressBar_,
-                 &status_, &summary_})
+                 &dumpModeLabel_, &dumpMode_, &receiveDump_, &status_, &summary_})
             addAndMakeVisible(child);
 
         refreshPorts();
@@ -261,6 +282,13 @@ public:
         exportTrace_.setBounds(actions.removeFromLeft(125));
 
         area.removeFromTop(8);
+        auto panelDump = area.removeFromTop(34);
+        dumpModeLabel_.setBounds(panelDump.removeFromLeft(85));
+        dumpMode_.setBounds(panelDump.removeFromLeft(120));
+        panelDump.removeFromLeft(8);
+        receiveDump_.setBounds(panelDump.removeFromLeft(190));
+
+        area.removeFromTop(8);
         progressBar_.setBounds(area.removeFromTop(24));
         area.removeFromTop(8);
         auto editors = area;
@@ -283,7 +311,8 @@ private:
     bool transferActive() const
     {
         return (backupSession_ && backupSession_->state() == bdr5::app::BackupState::reading)
-            || (testSession_ && testSession_->state() == bdr5::protocol::ReadState::waiting);
+            || (testSession_ && testSession_->state() == bdr5::protocol::ReadState::waiting)
+            || (panelReceiver_ && panelReceiver_->state() == bdr5::app::PanelDumpState::receiving);
     }
 
     void refreshPorts()
@@ -312,6 +341,7 @@ private:
                 transport_.close();
                 backupSession_.reset();
                 testSession_.reset();
+                panelReceiver_.reset();
                 setStatus("MIDI ports disconnected.");
             } else {
                 const auto inputIndex = static_cast<std::size_t>(input_.getSelectedId() - 1);
@@ -350,14 +380,14 @@ private:
                             + ".dr5x";
         chooser_ = std::make_unique<juce::FileChooser>(
             "Save verified DR-5 backup",
-            juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                .getChildFile(filename), "*.dr5x");
+            lastFolder().getChildFile(filename), "*.dr5x");
         const juce::Component::SafePointer<MainComponent> safe(this);
         chooser_->launchAsync(juce::FileBrowserComponent::saveMode
                               | juce::FileBrowserComponent::canSelectFiles
                               | juce::FileBrowserComponent::warnAboutOverwriting,
             [safe](const juce::FileChooser& chooser) {
                 if (safe == nullptr || chooser.getResult() == juce::File {}) return;
+                safe->rememberFolder(chooser.getResult());
                 safe->startBackup(chooser.getResult());
             });
     }
@@ -366,6 +396,7 @@ private:
     {
         try {
             pendingBackup_ = destination;
+            traceStartedUtc_ = juce::Time::getCurrentTime().toISO8601(true).toStdString();
             parser_.reset();
             backupHandled_ = false;
             backupSession_ = std::make_unique<bdr5::app::FullBackupSession>(
@@ -403,14 +434,16 @@ private:
     void chooseImport()
     {
         chooser_ = std::make_unique<juce::FileChooser>(
-            "Import DR-5 backup", juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
+            "Import DR-5 backup", lastFolder(),
             "*.dr5x;*.syx;*.dr5");
         const juce::Component::SafePointer<MainComponent> safe(this);
         chooser_->launchAsync(juce::FileBrowserComponent::openMode
                               | juce::FileBrowserComponent::canSelectFiles,
             [safe](const juce::FileChooser& chooser) {
-                if (safe != nullptr && chooser.getResult() != juce::File {})
+                if (safe != nullptr && chooser.getResult() != juce::File {}) {
+                    safe->rememberFolder(chooser.getResult());
                     safe->importFile(chooser.getResult());
+                }
             });
     }
 
@@ -445,15 +478,16 @@ private:
     {
         chooser_ = std::make_unique<juce::FileChooser>(
             "Export current backup",
-            juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                .getChildFile("DR5-export.dr5x"), "*.dr5x;*.syx;*.dr5");
+            lastFolder().getChildFile("DR5-export.dr5x"), "*.dr5x;*.syx;*.dr5");
         const juce::Component::SafePointer<MainComponent> safe(this);
         chooser_->launchAsync(juce::FileBrowserComponent::saveMode
                               | juce::FileBrowserComponent::canSelectFiles
                               | juce::FileBrowserComponent::warnAboutOverwriting,
             [safe](const juce::FileChooser& chooser) {
-                if (safe != nullptr && chooser.getResult() != juce::File {})
+                if (safe != nullptr && chooser.getResult() != juce::File {}) {
+                    safe->rememberFolder(chooser.getResult());
                     safe->exportFile(chooser.getResult());
+                }
             });
     }
 
@@ -489,12 +523,102 @@ private:
         }
     }
 
+    bdr5::app::PanelDumpKind selectedPanelDumpKind() const
+    {
+        if (dumpMode_.getSelectedId() == 2)
+            return bdr5::app::PanelDumpKind::sequence;
+        if (dumpMode_.getSelectedId() == 3)
+            return bdr5::app::PanelDumpKind::setup;
+        return bdr5::app::PanelDumpKind::full;
+    }
+
+    std::string selectedPanelDumpName() const
+    {
+        if (dumpMode_.getSelectedId() == 2) return "SEQUENCE";
+        if (dumpMode_.getSelectedId() == 3) return "SETUP";
+        return "FULL";
+    }
+
+    void choosePanelDumpDestination()
+    {
+        const auto name = dumpMode_.getSelectedId() == 2 ? std::string("sequence")
+                        : dumpMode_.getSelectedId() == 3 ? std::string("setup")
+                                                        : std::string("full");
+        const auto filename = "DR5-panel-" + name + "-"
+                            + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S").toStdString()
+                            + ".syx";
+        chooser_ = std::make_unique<juce::FileChooser>(
+            "Save passive DR-5 panel dump", lastFolder().getChildFile(filename), "*.syx");
+        const juce::Component::SafePointer<MainComponent> safe(this);
+        chooser_->launchAsync(juce::FileBrowserComponent::saveMode
+                              | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+            [safe](const juce::FileChooser& chooser) {
+                if (safe == nullptr || chooser.getResult() == juce::File {}) return;
+                safe->rememberFolder(chooser.getResult());
+                safe->armPanelDump(chooser.getResult());
+            });
+    }
+
+    void armPanelDump(const juce::File& destination)
+    {
+        try {
+            pendingPanelDump_ = destination;
+            parser_.reset();
+            panelHandled_ = false;
+            traceStartedUtc_ = juce::Time::getCurrentTime().toISO8601(true).toStdString();
+            panelReceiver_ = std::make_unique<bdr5::app::PanelDumpReceiver>(
+                clock_, wireDeviceId(), selectedPanelDumpKind(), std::chrono::seconds(5));
+            panelReceiver_->start();
+            progressValue_ = 0.0;
+            setStatus("Passive " + selectedPanelDumpName()
+                      + " receiver armed. The app has sent nothing. Start the matching dump "
+                        "from the DR-5 panel now; waiting for its first SysEx message...");
+        } catch (const std::exception& error) {
+            showError(error.what());
+        }
+        updateControls();
+    }
+
+    void finishPanelDump()
+    {
+        panelHandled_ = true;
+        try {
+            const auto bytes = panelReceiver_->serializedSysEx();
+            const std::filesystem::path path(pendingPanelDump_.getFullPathName().toStdString());
+            bdr5::files::saveAtomically(path, bytes);
+            if (panelReceiver_->kind() == bdr5::app::PanelDumpKind::full) {
+                currentImage_ = panelReceiver_->image();
+                legacyDocument_.reset();
+                summary_.setText(imageSummary(*currentImage_));
+            }
+            progressValue_ = 1.0;
+            setStatus("Passive " + selectedPanelDumpName() + " dump completed, validated, "
+                      "reopened, and saved atomically:\n" + path.string()
+                      + "\nNo MIDI data was sent by the receiver.");
+        } catch (const std::exception& error) {
+            showError(std::string("Panel dump completed, but was not saved: ") + error.what());
+        }
+        updateControls();
+    }
+
+    const bdr5::app::TransferTrace* latestTrace() const
+    {
+        if (panelReceiver_ && !panelReceiver_->trace().events().empty())
+            return &panelReceiver_->trace();
+        if (backupSession_ && !backupSession_->trace().events().empty())
+            return &backupSession_->trace();
+        return nullptr;
+    }
+
     void chooseTraceExport()
     {
+        const auto filename = "DR5-transfer-trace-"
+                            + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")
+                            + ".txt";
         chooser_ = std::make_unique<juce::FileChooser>(
             "Export transfer trace",
-            juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                .getChildFile("DR5-transfer-trace.txt"), "*.txt");
+            lastFolder().getChildFile(filename), "*.txt");
         const juce::Component::SafePointer<MainComponent> safe(this);
         chooser_->launchAsync(juce::FileBrowserComponent::saveMode
                               | juce::FileBrowserComponent::canSelectFiles
@@ -502,7 +626,15 @@ private:
             [safe](const juce::FileChooser& chooser) {
                 if (safe == nullptr || chooser.getResult() == juce::File {}) return;
                 try {
-                    const auto trace = safe->backupSession_->trace().toText();
+                    safe->rememberFolder(chooser.getResult());
+                    const auto* currentTrace = safe->latestTrace();
+                    if (currentTrace == nullptr)
+                        throw std::runtime_error("there is no transfer trace to export");
+                    const auto exportedUtc = juce::Time::getCurrentTime().toISO8601(true).toStdString();
+                    const auto trace = std::string("Transfer started UTC: ")
+                                     + safe->traceStartedUtc_ + "\nExported UTC: "
+                                     + exportedUtc + "\n"
+                                     + currentTrace->toText();
                     bdr5::files::saveAtomically(
                         std::filesystem::path(chooser.getResult().getFullPathName().toStdString()),
                         textBytes(trace));
@@ -513,12 +645,31 @@ private:
             });
     }
 
+    juce::File lastFolder() const
+    {
+        const auto stored = settings_->getValue("lastFolder");
+        if (stored.isNotEmpty()) {
+            const juce::File folder(stored);
+            if (folder.isDirectory())
+                return folder;
+        }
+        return juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+    }
+
+    void rememberFolder(const juce::File& selected)
+    {
+        const auto folder = selected.isDirectory() ? selected : selected.getParentDirectory();
+        settings_->setValue("lastFolder", folder.getFullPathName());
+        settings_->saveIfNeeded();
+    }
+
     void timerCallback() override
     {
         for (const auto& packet : transport_.drainIncoming()) {
             for (const auto& message : parser_.feed(packet)) {
                 if (testSession_) testSession_->onMessage(message);
                 if (backupSession_) backupSession_->onMessage(message);
+                if (panelReceiver_) panelReceiver_->onMessage(message);
             }
         }
 
@@ -530,6 +681,14 @@ private:
             setStatus("Downloading " + backupSession_->currentRegion() + " (request "
                       + std::to_string(backupSession_->completedRequests() + 1U) + "/"
                       + std::to_string(backupSession_->requestCount()) + ")");
+        }
+        if (panelReceiver_
+            && panelReceiver_->state() == bdr5::app::PanelDumpState::receiving) {
+            panelReceiver_->tick();
+            progressValue_ = panelReceiver_->progress();
+            if (panelReceiver_->payloadBytes() > 0U)
+                setStatus("Receiving passive " + selectedPanelDumpName() + " panel dump: "
+                          + std::to_string(panelReceiver_->payloadBytes()) + " bytes received...");
         }
 
         if (testSession_) {
@@ -568,6 +727,17 @@ private:
                 updateControls();
             }
         }
+
+        if (panelReceiver_ && !panelHandled_) {
+            if (panelReceiver_->state() == bdr5::app::PanelDumpState::complete)
+                finishPanelDump();
+            else if (panelReceiver_->state() == bdr5::app::PanelDumpState::failed) {
+                panelHandled_ = true;
+                showError("Passive panel dump failed: " + panelReceiver_->error()
+                          + ". No file was committed and the receiver sent no MIDI data.");
+                updateControls();
+            }
+        }
     }
 
     void updateControls()
@@ -582,10 +752,14 @@ private:
         connect_.setButtonText(connected ? "Disconnect" : "Connect");
         test_.setEnabled(connected && stopped_.getToggleState() && !active);
         backup_.setEnabled(connected && stopped_.getToggleState() && !active);
-        cancel_.setEnabled(backupSession_ && backupSession_->state() == bdr5::app::BackupState::reading);
+        dumpMode_.setEnabled(!active);
+        receiveDump_.setEnabled(connected && stopped_.getToggleState() && !active);
+        cancel_.setEnabled((backupSession_ && backupSession_->state() == bdr5::app::BackupState::reading)
+                           || (panelReceiver_ && panelReceiver_->state()
+                               == bdr5::app::PanelDumpState::receiving));
         import_.setEnabled(!active);
         export_.setEnabled(currentImage_.has_value() && !active);
-        exportTrace_.setEnabled(backupSession_ && !backupSession_->trace().events().empty() && !active);
+        exportTrace_.setEnabled(latestTrace() != nullptr && !active);
     }
 
     void setStatus(const std::string& text)
@@ -605,20 +779,26 @@ private:
     bdr5::protocol::SysExStreamParser parser_;
     std::unique_ptr<bdr5::protocol::ReadSession> testSession_;
     std::unique_ptr<bdr5::app::FullBackupSession> backupSession_;
+    std::unique_ptr<bdr5::app::PanelDumpReceiver> panelReceiver_;
     std::optional<bdr5::domain::MemoryImage> currentImage_;
     std::optional<bdr5::files::LegacyDocument> legacyDocument_;
     std::vector<bdr5::transport::MidiPort> inputs_;
     std::vector<bdr5::transport::MidiPort> outputs_;
     std::unique_ptr<juce::FileChooser> chooser_;
+    std::unique_ptr<juce::PropertiesFile> settings_ = createSettings();
     juce::File pendingBackup_;
+    juce::File pendingPanelDump_;
+    std::string traceStartedUtc_;
     bool backupHandled_ = false;
+    bool panelHandled_ = false;
     double progressValue_ = 0.0;
     CompactLookAndFeel lookAndFeel_;
 
-    juce::Label title_, safety_, inputLabel_, outputLabel_, deviceIdLabel_;
-    juce::ComboBox input_, output_, deviceId_;
+    juce::Label title_, safety_, inputLabel_, outputLabel_, deviceIdLabel_, dumpModeLabel_;
+    juce::ComboBox input_, output_, deviceId_, dumpMode_;
     juce::ToggleButton stopped_;
-    juce::TextButton refresh_, connect_, test_, backup_, cancel_, import_, export_, exportTrace_;
+    juce::TextButton refresh_, connect_, test_, backup_, cancel_, import_, export_, exportTrace_,
+                     receiveDump_;
     juce::ProgressBar progressBar_;
     juce::TextEditor status_, summary_;
 };

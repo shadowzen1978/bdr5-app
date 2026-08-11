@@ -92,6 +92,10 @@ The revised reader uses one RQ1 for every observed response boundary: 128 kit bl
 
 The bounded chord request also received no response. For diagnosis, the Phase 2 UI now skips the remaining chord requests after the configured retry and continues with sequence reads. Such a run is marked incomplete and cannot be serialized or saved as a valid `.dr5x` backup.
 
+The first sequence RQ1 at `20 00 00` with size 242 also received no response on either attempt. Direct address-mapped RQ1 is therefore proven for kits and setup but not for the chord/sequence bulk regions under the tested conditions.
+
+The DR-5 panel exposes `FULL`, `SEQUENCE`, and `SETUP` dump commands. Phase 2 includes a passive receiver for each option. It sends no MIDI, waits indefinitely for the first matching DT1 message so the user has time to operate the panel, then enforces known address continuity, message count, payload length, checksums, and a five-second inter-message stall timeout. A FULL capture must reconstruct the complete canonical image before it can be treated as a backup.
+
 - Whether every observed 242-byte dump boundary is required for RQ1, or only an upper-bound constraint.
 - Response-completion behavior for RQ1 requests.
 - Required timeout and retry policy with the Roland UM-ONE.

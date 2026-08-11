@@ -14,7 +14,7 @@ Due to age and quality of the manuals, I intend to put much of this content into
 
 Phase 1 is complete. Phase 2 is implementing the Windows read-only backup MVP. See `PLAN.md` for the roadmap and `AGENTS.md` for repository working rules.
 
-The current application discovers MIDI ports, tests a DR-5 connection, performs a complete RQ1-only download, saves a verified `.dr5x` backup atomically, imports/exports `.dr5x`, `.syx`, and `.dr5`, shows a read-only summary, and exports a transfer trace. It contains no DR-5 write workflow and sends no DT1 data.
+The current application discovers MIDI ports, tests a DR-5 connection, receives panel-initiated FULL/SEQUENCE/SETUP dumps without sending MIDI, performs diagnostic RQ1 reads, saves validated captures atomically, imports/exports `.dr5x`, `.syx`, and `.dr5`, shows a read-only summary, and exports a transfer trace. It contains no DR-5 write workflow and sends no DT1 data.
 
 ## Building
 
@@ -42,7 +42,7 @@ cmake --build --preset windows-juce-debug
 
 Launch `build/windows-juce-debug/bdr5_app_artefacts/Debug/BDR5 Manager.exe`.
 
-For the first hardware test, stop playback on the DR-5, connect both Roland UM-ONE MIDI ports, select the displayed SysEx ID (10 for the reference fixture), and use **Test connection** before **Download & save backup**. The app remains read-only. See `docs/hardware/phase2-read-test.md` for the controlled procedure.
+For hardware testing, stop playback on the DR-5, connect both Roland UM-ONE MIDI ports, select the displayed SysEx ID (10 for the reference fixture), and use **Test connection**. For a reliable bulk capture, arm **Receive device dump** with `FULL`, then start a matching `FULL` dump from the DR-5 panel. The receiver is passive and sends no MIDI. See `docs/hardware/phase2-read-test.md` for the controlled procedure.
 
 ## Headless inspection
 
@@ -53,5 +53,7 @@ build/windows-debug/bdr5_cli.exe inspect data/backup1.dr5
 ```
 
 The CLI also accepts versioned `.dr5x` archives.
+
+File dialogs remember the last folder selected across application launches. Transfer traces use timestamped filenames, record UTC start/export metadata, and show event times relative to the start of the transfer.
 
 The build directory is ignored and source fixtures are never modified.

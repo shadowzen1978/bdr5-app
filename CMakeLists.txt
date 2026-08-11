@@ -9,6 +9,7 @@ option(BDR5_BUILD_JUCE_APP "Build the JUCE desktop application shell" OFF)
 
 add_library(bdr5_core STATIC
     src/app/FullBackupSession.cpp
+    src/app/PanelDumpReceiver.cpp
     src/app/TransferTrace.cpp
     src/domain/MemoryImage.cpp
     src/files/AtomicFile.cpp
