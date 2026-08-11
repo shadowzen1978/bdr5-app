@@ -143,6 +143,8 @@ tests/
 
 Branch: `phase/01-protocol-core`
 
+Status: complete and merged.
+
 This combines the original research and simulator phases.
 
 ### Deliverables
@@ -172,6 +174,8 @@ This combines the original research and simulator phases.
 ## Phase 2: Windows Read-Only Backup MVP
 
 Branch: `phase/02-windows-backup`
+
+Status: simulator-backed implementation complete; physical Roland UM-ONE acceptance testing pending.
 
 ### Deliverables
 

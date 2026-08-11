@@ -4,7 +4,7 @@
 
 This document distinguishes captured facts from behavior that still requires a hardware test. The primary captured fixture is `sysex_dumps/backup1.syx`, made with MIDI-OX after restoring `data/backup1.dr5`.
 
-No application code sends data to hardware in Phase 1.
+Phase 2 adds physical MIDI I/O, but the hardware workflow sends RQ1 read requests only. It has no DT1 write path.
 
 ## Roland message format
 
@@ -85,6 +85,8 @@ Pitch values combine two nibbles, subtract 128, and multiply by ten cents. Octav
 MIDI real-time messages such as Active Sensing (`0xfe`) may legally appear between bytes of a SysEx message. The streaming parser ignores real-time bytes without abandoning the partial SysEx message. Other status bytes inside SysEx invalidate the partial message.
 
 ## Unresolved hardware questions
+
+The Phase 2 prototype requests each of the 128 known kit blocks separately, followed by setup, the complete chord region, and the complete sequence region: 131 RQ1 requests and 48,772 response bytes. This is a conservative implementation hypothesis covered by deterministic simulation, not yet a captured hardware fact.
 
 - Exact RQ1 request boundaries for each complete region.
 - Response-completion behavior for RQ1 requests.

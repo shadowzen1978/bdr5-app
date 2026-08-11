@@ -12,11 +12,11 @@ Due to age and quality of the manuals, I intend to put much of this content into
 
 ## Development status
 
-Phase 1 is in progress on the protocol and headless core. See `PLAN.md` for the roadmap and `AGENTS.md` for repository working rules.
+Phase 1 is complete. Phase 2 is implementing the Windows read-only backup MVP. See `PLAN.md` for the roadmap and `AGENTS.md` for repository working rules.
 
-The current core can validate the reference SysEx dump, decode complete dump regions, import all supplied Dr5Doc backups, and round-trip every legacy file byte-for-byte. It does not communicate with hardware or write to the DR-5 yet.
+The current application discovers MIDI ports, tests a DR-5 connection, performs a complete RQ1-only download, saves a verified `.dr5x` backup atomically, imports/exports `.dr5x`, `.syx`, and `.dr5`, shows a read-only summary, and exports a transfer trace. It contains no DR-5 write workflow and sends no DT1 data.
 
-## Building Phase 1
+## Building
 
 Requirements:
 
@@ -33,12 +33,16 @@ cmake --build --preset windows-debug
 ctest --preset windows-debug
 ```
 
-The optional JUCE 8 desktop shell is configured separately because the protocol tests do not need GUI or audio dependencies:
+The JUCE 8 desktop application is configured separately because the protocol tests do not need GUI or audio dependencies:
 
 ```powershell
 cmake --preset windows-juce-debug
 cmake --build --preset windows-juce-debug
 ```
+
+Launch `build/windows-juce-debug/bdr5_app_artefacts/Debug/BDR5 Manager.exe`.
+
+For the first hardware test, stop playback on the DR-5, connect both Roland UM-ONE MIDI ports, select the displayed SysEx ID (10 for the reference fixture), and use **Test connection** before **Download & save backup**. The app remains read-only. See `docs/hardware/phase2-read-test.md` for the controlled procedure.
 
 ## Headless inspection
 
@@ -47,5 +51,7 @@ build/windows-debug/bdr5_cli.exe validate sysex_dumps/backup1.syx
 build/windows-debug/bdr5_cli.exe inspect sysex_dumps/backup1.syx
 build/windows-debug/bdr5_cli.exe inspect data/backup1.dr5
 ```
+
+The CLI also accepts versioned `.dr5x` archives.
 
 The build directory is ignored and source fixtures are never modified.
