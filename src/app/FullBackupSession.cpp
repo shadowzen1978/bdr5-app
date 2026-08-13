@@ -133,7 +133,12 @@ void FullBackupSession::onMessage(const protocol::Message& message)
     const auto bytes = protocol::serializeMessage(message);
     trace_.add(clock_.now(), TraceDirection::received,
                "DT1 @ " + addressText(message.address), bytes);
+    const auto alreadyHadGap = current_->gapDetected();
     current_->onMessage(message);
+    if (!alreadyHadGap && current_->gapDetected()) {
+        trace_.add(clock_.now(), TraceDirection::diagnostic,
+                   "WARNING: gap in DR-5 data; draining current response before retry");
+    }
     syncFailure();
     if (state_ == BackupState::reading
         && current_->state() == protocol::ReadState::complete)

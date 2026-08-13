@@ -100,7 +100,9 @@ The readiness response is one zero byte at `10 00 0F`. The sequence trigger prod
 
 Dr5Doc's complete read sends 133 requests: readiness, 128 kit block requests, the sequence trigger, readiness again, the chord trigger, and the normal 24-byte setup request. The Phase 2 reader now reproduces that ordering. Its state machine keeps the wire request size separate from the exact expected response length, so a bulk read completes only after all known region bytes arrive. Hardware validation of the reproduced workflow is pending.
 
-Dr5Doc was configured with 32 SysEx buffers of 4,096 bytes and a 2,000 ms timeout. The Phase 2 backup session also uses a 2,000 ms inactivity timeout, reset after every accepted DT1 message, and one retry. Buffer count and size describe receive capacity rather than device transmission speed. In the supplied traces, the sequence region took about 25.3 seconds and the complete Dr5Doc read took about 36.0 seconds; bulk DT1 messages generally arrived about 110--160 ms apart.
+Dr5Doc was configured with 32 SysEx buffers of 4,096 bytes and a 2,000 ms timeout. JUCE 8.0.4's WinMM backend also allocates 32 input headers, but each is 256 bytes. An observed maximum-size DR-5 message is 252 bytes including framing, so it fits with little margin. The Phase 2 backup session uses a 2,000 ms inactivity timeout, reset after every accepted DT1 message, and one retry. Buffer count and size describe receive capacity rather than device transmission speed. In the supplied traces, the sequence region took about 25.3 seconds and the complete Dr5Doc read took about 36.0 seconds; bulk DT1 messages generally arrived about 110--160 ms apart.
+
+The first hardware run of the reproduced workflow successfully initiated the sequence stream but missed exactly one 242-byte message: after `22 37 7A`, the next received address was `22 3B 5E` instead of `22 39 6C`. The reader now treats a forward address gap as recoverable. It drains the current device response, waits for the 2,000 ms inactivity boundary, and retries the complete read-only region once. It never fills a missing range with guessed data and still refuses to save unless the complete canonical image validates.
 
 If the chord trigger still times out, the diagnostic Phase 2 UI skips Chords and continues to Setup. Such a run is marked incomplete and cannot be serialized or saved as a valid `.dr5x` backup.
 
@@ -114,7 +116,7 @@ All three passive modes passed their first Windows 10/Roland UM-ONE hardware cap
 
 - Whether the readiness probes are mandatory or merely Dr5Doc's device/state checks.
 - Repeatability of the reproduced 133-request workflow with the Roland UM-ONE.
-- Whether a 2,000 ms inactivity timeout and one retry cover all real hardware conditions.
+- Whether the complete-region retry reliably recovers the observed dropped sequence message.
 - Minimum reliable delay between messages. Begin write testing at no less than 25 ms.
 - Whether writes require the observed 242-byte payload boundary or merely tolerate it.
 - Cause of the kit note-assignment discrepancy described in the legacy-format document.

@@ -42,6 +42,7 @@ public:
     [[nodiscard]] std::span<const Byte> data() const { return data_; }
     [[nodiscard]] unsigned attempts() const { return attempts_; }
     [[nodiscard]] unsigned duplicates() const { return duplicates_; }
+    [[nodiscard]] bool gapDetected() const { return gapDetected_; }
     [[nodiscard]] const std::string& error() const { return error_; }
 
 private:
@@ -59,6 +60,7 @@ private:
     std::vector<Byte> data_;
     unsigned attempts_ = 0;
     unsigned duplicates_ = 0;
+    bool gapDetected_ = false;
     std::string error_;
 };
 

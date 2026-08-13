@@ -37,6 +37,7 @@ void ReadSession::sendRequest()
     }
 
     data_.clear();
+    gapDetected_ = false;
     const auto request = makeRq1(
         wireDeviceId_, start_,
         options_.requestSize.value_or(Address::fromValue(static_cast<std::uint32_t>(size_))));
@@ -61,6 +62,11 @@ void ReadSession::onMessage(const Message& message)
         || message.command != kDt1Command)
         return;
 
+    if (gapDetected_) {
+        lastProgress_ = clock_.now();
+        return;
+    }
+
     const auto messageAddress = message.address.value();
     const auto startAddress = start_.value();
     const auto expectedAddress = startAddress + data_.size();
@@ -82,7 +88,11 @@ void ReadSession::onMessage(const Message& message)
     }
 
     if (messageAddress > expectedAddress) {
-        fail("received out-of-order DT1 data");
+        // Do not immediately re-request while the DR-5 is still streaming the
+        // current bulk response. Drain it, then let the inactivity timeout
+        // restart the complete request from a known boundary.
+        gapDetected_ = true;
+        lastProgress_ = clock_.now();
         return;
     }
     if (message.data.empty() || message.data.size() > size_ - data_.size()) {
@@ -111,7 +121,8 @@ void ReadSession::tick()
         sendRequest();
         return;
     }
-    fail("timed out waiting for DR-5 data");
+    fail(gapDetected_ ? "timed out after a gap in DR-5 data"
+                      : "timed out waiting for DR-5 data");
 }
 
 void ReadSession::cancel()
