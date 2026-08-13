@@ -224,10 +224,32 @@ void testReadSessionFailuresAndRetry()
     constexpr std::array<protocol::Byte, 2> data {1, 2};
     reordered.onMessage(protocol::makeDt1(0x09, {{0x20, 0x00, 0x02}}, data));
     REQUIRE(reordered.state() == protocol::ReadState::waiting);
+    reordered.onMessage(protocol::makeDt1(0x09, {{0x20, 0x00, 0x00}}, data));
+    REQUIRE(reordered.state() == protocol::ReadState::waiting);
+    reordered.onMessage(protocol::makeDt1(0x09, {{0x20, 0x00, 0x02}}, data));
+    REQUIRE(reordered.state() == protocol::ReadState::complete);
+    constexpr std::array<protocol::Byte, 4> reorderedExpected {1, 2, 1, 2};
+    REQUIRE(std::equal(reordered.data().begin(), reordered.data().end(),
+                       reorderedExpected.begin()));
+
+    protocol::ReadSession missing(transport, clock, 0x09, {{0x20, 0x00, 0x00}}, 4,
+                                  {{50ms}, 0});
+    missing.start();
+    missing.onMessage(protocol::makeDt1(0x09, {{0x20, 0x00, 0x02}}, data));
     clock.advance(50ms);
-    reordered.tick();
-    REQUIRE(reordered.state() == protocol::ReadState::failed);
-    REQUIRE(reordered.error().find("gap") != std::string::npos);
+    missing.tick();
+    REQUIRE(missing.state() == protocol::ReadState::failed);
+    REQUIRE(missing.error().find("gap") != std::string::npos);
+
+    protocol::ReadSession conflicting(transport, clock, 0x09,
+                                      {{0x20, 0x00, 0x00}}, 4, {{50ms}, 0});
+    conflicting.start();
+    constexpr std::array<protocol::Byte, 3> original {1, 2, 3};
+    constexpr std::array<protocol::Byte, 2> conflict {9, 3};
+    conflicting.onMessage(protocol::makeDt1(0x09, {{0x20, 0x00, 0x00}}, original));
+    conflicting.onMessage(protocol::makeDt1(0x09, {{0x20, 0x00, 0x01}}, conflict));
+    REQUIRE(conflicting.state() == protocol::ReadState::failed);
+    REQUIRE(conflicting.error().find("does not match") != std::string::npos);
 
     protocol::ReadSession cancelled(transport, clock, 0x09, {{0x20, 0x00, 0x00}}, 4,
                                     {{50ms}, 0});
@@ -557,7 +579,8 @@ void testFullBackupSessionRetriesDroppedBulkMessage()
         if (request.address == protocol::Address {{0x20, 0x00, 0x00}}) {
             ++sequenceAttempts;
             for (std::size_t index = 0; index < responses.size(); ++index) {
-                if (sequenceAttempts == 1U && index == 160U)
+                if ((sequenceAttempts == 1U && index == 160U)
+                    || (sequenceAttempts == 2U && index == 5U))
                     continue;
                 session.onMessage(responses[index]);
             }

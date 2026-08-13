@@ -20,6 +20,8 @@ ReadSession::ReadSession(transport::MidiTransport& transport, const Clock& clock
         throw ProtocolError("read timeout must be positive");
     if (options.requestSize && options.requestSize->value() == 0)
         throw ProtocolError("RQ1 wire request size must be positive");
+    data_.resize(size_);
+    received_.resize(size_);
 }
 
 void ReadSession::start()
@@ -36,7 +38,6 @@ void ReadSession::sendRequest()
         return;
     }
 
-    data_.clear();
     gapDetected_ = false;
     const auto request = makeRq1(
         wireDeviceId_, start_,
@@ -62,47 +63,42 @@ void ReadSession::onMessage(const Message& message)
         || message.command != kDt1Command)
         return;
 
-    if (gapDetected_) {
-        lastProgress_ = clock_.now();
-        return;
-    }
-
     const auto messageAddress = message.address.value();
     const auto startAddress = start_.value();
-    const auto expectedAddress = startAddress + data_.size();
-
-    if (messageAddress < expectedAddress) {
-        if (messageAddress < startAddress
-            || message.data.size() > expectedAddress - messageAddress) {
-            fail("received overlapping DT1 data");
-            return;
-        }
-        const auto offset = static_cast<std::size_t>(messageAddress - startAddress);
-        if (!std::equal(message.data.begin(), message.data.end(),
-                        data_.begin() + static_cast<std::ptrdiff_t>(offset))) {
-            fail("duplicate DT1 data does not match prior data");
-            return;
-        }
-        ++duplicates_;
+    const auto endAddress = startAddress + size_;
+    if (message.data.empty() || messageAddress < startAddress
+        || messageAddress >= endAddress
+        || message.data.size() > endAddress - messageAddress) {
+        fail("received DT1 data outside the requested region");
         return;
     }
 
-    if (messageAddress > expectedAddress) {
-        // Do not immediately re-request while the DR-5 is still streaming the
-        // current bulk response. Drain it, then let the inactivity timeout
-        // restart the complete request from a known boundary.
+    const auto offset = static_cast<std::size_t>(messageAddress - startAddress);
+    if (offset > contiguousBytes_)
         gapDetected_ = true;
-        lastProgress_ = clock_.now();
-        return;
-    }
-    if (message.data.empty() || message.data.size() > size_ - data_.size()) {
-        fail("received DT1 data with an invalid size");
-        return;
+
+    bool addedData = false;
+    for (std::size_t index = 0; index < message.data.size(); ++index) {
+        const auto target = offset + index;
+        if (received_[target]) {
+            if (data_[target] != message.data[index]) {
+                fail("overlapping DT1 data does not match prior data");
+                return;
+            }
+        } else {
+            data_[target] = message.data[index];
+            received_[target] = true;
+            ++receivedBytes_;
+            addedData = true;
+        }
     }
 
-    data_.insert(data_.end(), message.data.begin(), message.data.end());
+    if (!addedData)
+        ++duplicates_;
+    while (contiguousBytes_ < size_ && received_[contiguousBytes_])
+        ++contiguousBytes_;
     lastProgress_ = clock_.now();
-    if (data_.size() == size_)
+    if (receivedBytes_ == size_ && offset + message.data.size() == size_)
         state_ = ReadState::complete;
 }
 

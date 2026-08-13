@@ -29,6 +29,10 @@ public:
     [[nodiscard]] std::size_t completedRequests() const { return requestIndex_; }
     [[nodiscard]] std::size_t requestCount() const { return requests_.size(); }
     [[nodiscard]] std::string currentRegion() const;
+    [[nodiscard]] bool recoveringGap() const
+    {
+        return current_ && current_->gapDetected();
+    }
     [[nodiscard]] const std::string& error() const { return error_; }
     [[nodiscard]] bool chordsMissing() const { return chordsMissing_; }
     [[nodiscard]] const domain::MemoryImage& image() const;

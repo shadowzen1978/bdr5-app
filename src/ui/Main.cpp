@@ -678,9 +678,14 @@ private:
         if (backupSession_ && backupSession_->state() == bdr5::app::BackupState::reading) {
             backupSession_->tick();
             progressValue_ = backupSession_->progress();
-            setStatus("Downloading " + backupSession_->currentRegion() + " (request "
-                      + std::to_string(backupSession_->completedRequests() + 1U) + "/"
-                      + std::to_string(backupSession_->requestCount()) + ")");
+            if (backupSession_->recoveringGap()) {
+                setStatus("A MIDI message was missed. Finishing the current device stream; "
+                          "the app will retry and combine only checksum-valid data...");
+            } else {
+                setStatus("Downloading " + backupSession_->currentRegion() + " (request "
+                          + std::to_string(backupSession_->completedRequests() + 1U) + "/"
+                          + std::to_string(backupSession_->requestCount()) + ")");
+            }
         }
         if (panelReceiver_
             && panelReceiver_->state() == bdr5::app::PanelDumpState::receiving) {
