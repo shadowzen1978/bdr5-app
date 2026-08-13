@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(BDR5Manager VERSION 0.1.0 LANGUAGES C CXX)
+project(BDR5Manager VERSION 0.2.0 LANGUAGES C CXX)
 
 include(FetchContent)
 include(CTest)
@@ -8,8 +8,14 @@ include(CTest)
 option(BDR5_BUILD_JUCE_APP "Build the JUCE desktop application shell" OFF)
 
 add_library(bdr5_core STATIC
+    src/app/FullBackupSession.cpp
+    src/app/PanelDumpReceiver.cpp
+    src/app/TransferTrace.cpp
     src/domain/MemoryImage.cpp
+    src/files/AtomicFile.cpp
+    src/files/Dr5xArchive.cpp
     src/files/LegacyFile.cpp
+    src/files/Sha256.cpp
     src/files/SysExFile.cpp
     src/protocol/Dr5Dump.cpp
     src/protocol/ReadSession.cpp
@@ -57,7 +63,10 @@ if(BDR5_BUILD_JUCE_APP)
         BUNDLE_ID "com.bdr5.manager"
     )
 
-    target_sources(bdr5_app PRIVATE src/ui/Main.cpp)
+    target_sources(bdr5_app PRIVATE
+        src/transport/JuceMidiTransport.cpp
+        src/ui/Main.cpp
+    )
     target_compile_features(bdr5_app PRIVATE cxx_std_20)
     target_link_libraries(bdr5_app PRIVATE
         bdr5_core

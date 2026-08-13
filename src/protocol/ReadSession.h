@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstddef>
 #include <span>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,8 @@ public:
     struct Options {
         std::chrono::milliseconds timeout {1000};
         unsigned maximumRetries = 1;
+        std::optional<Address> requestSize;
+        bool retryAtEndBoundary = false;
     };
 
     ReadSession(transport::MidiTransport& transport, const Clock& clock,
@@ -37,9 +40,13 @@ public:
     void onDisconnect();
 
     [[nodiscard]] ReadState state() const { return state_; }
-    [[nodiscard]] std::span<const Byte> data() const { return data_; }
+    [[nodiscard]] std::span<const Byte> data() const
+    {
+        return std::span<const Byte>(data_).first(contiguousBytes_);
+    }
     [[nodiscard]] unsigned attempts() const { return attempts_; }
     [[nodiscard]] unsigned duplicates() const { return duplicates_; }
+    [[nodiscard]] bool gapDetected() const { return gapDetected_; }
     [[nodiscard]] const std::string& error() const { return error_; }
 
 private:
@@ -55,10 +62,13 @@ private:
     ReadState state_ = ReadState::idle;
     Clock::TimePoint lastProgress_ {};
     std::vector<Byte> data_;
+    std::vector<bool> received_;
+    std::size_t receivedBytes_ = 0;
+    std::size_t contiguousBytes_ = 0;
     unsigned attempts_ = 0;
     unsigned duplicates_ = 0;
+    bool gapDetected_ = false;
     std::string error_;
 };
 
 } // namespace bdr5::protocol
-

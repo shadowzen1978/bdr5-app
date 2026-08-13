@@ -1,5 +1,10 @@
+#include "app/FullBackupSession.h"
+#include "app/PanelDumpReceiver.h"
 #include "domain/MemoryImage.h"
+#include "files/AtomicFile.h"
+#include "files/Dr5xArchive.h"
 #include "files/LegacyFile.h"
+#include "files/Sha256.h"
 #include "files/SysExFile.h"
 #include "protocol/RolandSysEx.h"
 #include "protocol/Dr5Dump.h"
@@ -14,6 +19,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -30,6 +36,50 @@ public:
 
 private:
     TimePoint now_ {0};
+};
+
+class FakeFileOperations final : public bdr5::files::AtomicFileOperations {
+public:
+    enum class Failure { none, write, corruptRead, move };
+
+    [[nodiscard]] bool exists(const std::filesystem::path& path) const override
+    {
+        return files.contains(path.string());
+    }
+
+    void write(const std::filesystem::path& path,
+               std::span<const bdr5::protocol::Byte> bytes) override
+    {
+        if (failure == Failure::write)
+            throw std::runtime_error("simulated write failure");
+        files[path.string()] = {bytes.begin(), bytes.end()};
+    }
+
+    [[nodiscard]] std::vector<bdr5::protocol::Byte>
+    read(const std::filesystem::path& path) const override
+    {
+        auto bytes = files.at(path.string());
+        if (failure == Failure::corruptRead && !bytes.empty())
+            bytes.front() ^= 1U;
+        return bytes;
+    }
+
+    void move(const std::filesystem::path& source,
+              const std::filesystem::path& destination) override
+    {
+        if (failure == Failure::move)
+            throw std::runtime_error("simulated move failure");
+        files[destination.string()] = files.at(source.string());
+        files.erase(source.string());
+    }
+
+    void remove(const std::filesystem::path& path) noexcept override
+    {
+        files.erase(path.string());
+    }
+
+    Failure failure = Failure::none;
+    std::map<std::string, std::vector<bdr5::protocol::Byte>> files;
 };
 
 void require(bool condition, const char* expression)
@@ -173,7 +223,33 @@ void testReadSessionFailuresAndRetry()
     reordered.start();
     constexpr std::array<protocol::Byte, 2> data {1, 2};
     reordered.onMessage(protocol::makeDt1(0x09, {{0x20, 0x00, 0x02}}, data));
-    REQUIRE(reordered.state() == protocol::ReadState::failed);
+    REQUIRE(reordered.state() == protocol::ReadState::waiting);
+    reordered.onMessage(protocol::makeDt1(0x09, {{0x20, 0x00, 0x00}}, data));
+    REQUIRE(reordered.state() == protocol::ReadState::waiting);
+    reordered.onMessage(protocol::makeDt1(0x09, {{0x20, 0x00, 0x02}}, data));
+    REQUIRE(reordered.state() == protocol::ReadState::complete);
+    constexpr std::array<protocol::Byte, 4> reorderedExpected {1, 2, 1, 2};
+    REQUIRE(std::equal(reordered.data().begin(), reordered.data().end(),
+                       reorderedExpected.begin()));
+
+    protocol::ReadSession missing(transport, clock, 0x09, {{0x20, 0x00, 0x00}}, 4,
+                                  {{50ms}, 0});
+    missing.start();
+    missing.onMessage(protocol::makeDt1(0x09, {{0x20, 0x00, 0x02}}, data));
+    clock.advance(50ms);
+    missing.tick();
+    REQUIRE(missing.state() == protocol::ReadState::failed);
+    REQUIRE(missing.error().find("gap") != std::string::npos);
+
+    protocol::ReadSession conflicting(transport, clock, 0x09,
+                                      {{0x20, 0x00, 0x00}}, 4, {{50ms}, 0});
+    conflicting.start();
+    constexpr std::array<protocol::Byte, 3> original {1, 2, 3};
+    constexpr std::array<protocol::Byte, 2> conflict {9, 3};
+    conflicting.onMessage(protocol::makeDt1(0x09, {{0x20, 0x00, 0x00}}, original));
+    conflicting.onMessage(protocol::makeDt1(0x09, {{0x20, 0x00, 0x01}}, conflict));
+    REQUIRE(conflicting.state() == protocol::ReadState::failed);
+    REQUIRE(conflicting.error().find("does not match") != std::string::npos);
 
     protocol::ReadSession cancelled(transport, clock, 0x09, {{0x20, 0x00, 0x00}}, 4,
                                     {{50ms}, 0});
@@ -290,6 +366,313 @@ void testAllLegacyFilesRoundTrip()
     REQUIRE(filesTested == 8U);
 }
 
+void testSha256KnownAnswer()
+{
+    using bdr5::protocol::Byte;
+    const std::array<Byte, 3> abc {'a', 'b', 'c'};
+    REQUIRE(bdr5::files::sha256Hex(abc)
+            == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+}
+
+void testDr5xArchiveRoundTripAndCorruption()
+{
+    using namespace bdr5;
+    const auto root = std::filesystem::path(BDR5_SOURCE_DIR);
+    const auto syx = files::readBinaryFile(root / "sysex_dumps" / "backup1.syx");
+    const auto image = domain::fromFullDump(files::parseConcatenatedSysEx(syx));
+    const auto bytes = files::serializeDr5x(image, 0x09, "2026-08-10T12:34:56Z");
+    const auto archive = files::parseDr5x(bytes);
+    REQUIRE(archive.version == 1U);
+    REQUIRE(archive.displayedDeviceId == 10U);
+    REQUIRE(archive.createdUtc == "2026-08-10T12:34:56Z");
+    REQUIRE(archive.sysexPayload == syx);
+    REQUIRE(archive.image == image);
+    REQUIRE(archive.payloadSha256 == files::sha256Hex(syx));
+
+    auto corrupt = bytes;
+    corrupt.back() ^= 1U;
+    requireThrows([&] { static_cast<void>(files::parseDr5x(corrupt)); });
+    auto truncated = bytes;
+    truncated.pop_back();
+    requireThrows([&] { static_cast<void>(files::parseDr5x(truncated)); });
+}
+
+void testAtomicSaveAndFailures()
+{
+    using bdr5::protocol::Byte;
+    constexpr std::array<Byte, 4> content {1, 2, 3, 4};
+    const std::filesystem::path destination("backup.dr5x");
+    const auto temporary = destination.string() + ".partial";
+
+    FakeFileOperations success;
+    bdr5::files::saveAtomically(destination, content, success);
+    REQUIRE(success.files.at(destination.string()) == std::vector<Byte>(content.begin(), content.end()));
+    REQUIRE(!success.files.contains(temporary));
+    requireThrows([&] { bdr5::files::saveAtomically(destination, content, success); });
+
+    for (const auto failure : {FakeFileOperations::Failure::write,
+                               FakeFileOperations::Failure::corruptRead,
+                               FakeFileOperations::Failure::move}) {
+        FakeFileOperations operations;
+        operations.failure = failure;
+        requireThrows([&] { bdr5::files::saveAtomically(destination, content, operations); });
+        REQUIRE(!operations.files.contains(destination.string()));
+        REQUIRE(!operations.files.contains(temporary));
+    }
+}
+
+void testFullBackupSessionAgainstSimulator()
+{
+    using namespace bdr5;
+    const auto root = std::filesystem::path(BDR5_SOURCE_DIR);
+    const auto syx = files::readBinaryFile(root / "sysex_dumps" / "backup1.syx");
+    const auto expected = domain::fromFullDump(files::parseConcatenatedSysEx(syx));
+    transport::SimulatedMidiTransport midi;
+    transport::SimulatedDr5 device(expected, 0x09);
+    FakeClock clock;
+    app::FullBackupSession session(midi, clock, 0x09, {{100ms}, 1});
+    session.start();
+
+    std::size_t handledRequests = 0;
+    std::vector<protocol::Message> requests;
+    while (session.state() == app::BackupState::reading) {
+        REQUIRE(handledRequests < midi.sentMessages().size());
+        const auto request = protocol::parseMessage(midi.sentMessages()[handledRequests++]);
+        requests.push_back(request);
+        REQUIRE(request.command == protocol::kRq1Command);
+        REQUIRE(request.data.size() == 3U);
+        for (const auto& response : device.respondToRq1(request))
+            session.onMessage(response);
+    }
+
+    REQUIRE(session.state() == app::BackupState::complete);
+    REQUIRE(session.requestCount() == 133U);
+    REQUIRE(session.completedRequests() == session.requestCount());
+    REQUIRE(session.progress() == 1.0);
+    REQUIRE(session.image() == expected);
+    REQUIRE(midi.sentMessages().size() == 133U);
+    REQUIRE(requests[0].address == protocol::Address {{0x10, 0x00, 0x0f}});
+    REQUIRE(requests[0].data == std::vector<protocol::Byte>({0x00, 0x00, 0x01}));
+    REQUIRE(midi.sentMessages()[0] == std::vector<protocol::Byte>({
+        0xf0, 0x41, 0x09, 0x65, 0x11, 0x10, 0x00, 0x0f,
+        0x00, 0x00, 0x01, 0x60, 0xf7}));
+    REQUIRE(requests[129].address == protocol::Address {{0x20, 0x00, 0x00}});
+    REQUIRE(requests[129].data == std::vector<protocol::Byte>({0x01, 0x00, 0x00}));
+    REQUIRE(midi.sentMessages()[129] == std::vector<protocol::Byte>({
+        0xf0, 0x41, 0x09, 0x65, 0x11, 0x20, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x5f, 0xf7}));
+    REQUIRE(requests[130].address == protocol::Address {{0x10, 0x00, 0x0f}});
+    REQUIRE(requests[131].address == protocol::Address {{0x30, 0x00, 0x00}});
+    REQUIRE(requests[131].data == std::vector<protocol::Byte>({0x01, 0x00, 0x00}));
+    REQUIRE(midi.sentMessages()[131] == std::vector<protocol::Byte>({
+        0xf0, 0x41, 0x09, 0x65, 0x11, 0x30, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x4f, 0xf7}));
+    REQUIRE(requests[132].address == protocol::Address {{0x10, 0x00, 0x00}});
+    REQUIRE(requests[132].data == std::vector<protocol::Byte>({0x00, 0x00, 0x18}));
+    REQUIRE(session.trace().events().size() > midi.sentMessages().size());
+    REQUIRE(session.trace().toText().find("Full read complete") != std::string::npos);
+}
+
+void testFullBackupSessionSafeFailures()
+{
+    using namespace bdr5;
+    FakeClock clock;
+    transport::SimulatedMidiTransport midi;
+    app::FullBackupSession wrongId(midi, clock, 0x08, {{10ms}, 0});
+    wrongId.start();
+    clock.advance(10ms);
+    wrongId.tick();
+    REQUIRE(wrongId.state() == app::BackupState::failed);
+    REQUIRE(wrongId.error().find("timed out") != std::string::npos);
+    for (const auto& bytes : midi.sentMessages())
+        REQUIRE(protocol::parseMessage(bytes).command == protocol::kRq1Command);
+
+    midi.clearSentMessages();
+    midi.reconnect();
+    app::FullBackupSession cancelled(midi, clock, 0x09, {{10ms}, 0});
+    cancelled.start();
+    cancelled.cancel();
+    REQUIRE(cancelled.state() == app::BackupState::cancelled);
+
+    midi.reconnect();
+    app::FullBackupSession disconnected(midi, clock, 0x09, {{10ms}, 0});
+    disconnected.start();
+    midi.disconnect();
+    disconnected.onDisconnect();
+    REQUIRE(disconnected.state() == app::BackupState::failed);
+    REQUIRE(disconnected.error().find("disconnected") != std::string::npos);
+    requireThrows([&] { static_cast<void>(disconnected.image()); });
+
+    midi.clearSentMessages();
+    midi.reconnect();
+    app::FullBackupSession badReadiness(midi, clock, 0x09, {{10ms}, 0});
+    badReadiness.start();
+    badReadiness.onMessage(protocol::makeDt1(
+        0x09, {{0x10, 0x00, 0x0f}}, std::array<protocol::Byte, 1> {0x01}));
+    REQUIRE(badReadiness.state() == app::BackupState::failed);
+    REQUIRE(badReadiness.error().find("readiness") != std::string::npos);
+    REQUIRE(badReadiness.progress() == 0.0);
+    requireThrows([&] { static_cast<void>(badReadiness.image()); });
+}
+
+void testFullBackupSessionSkipsUnavailableChords()
+{
+    using namespace bdr5;
+    const auto root = std::filesystem::path(BDR5_SOURCE_DIR);
+    const auto syx = files::readBinaryFile(root / "sysex_dumps" / "backup1.syx");
+    const auto expected = domain::fromFullDump(files::parseConcatenatedSysEx(syx));
+    transport::SimulatedMidiTransport midi;
+    transport::SimulatedDr5 device(expected, 0x09);
+    FakeClock clock;
+    app::FullBackupSession session(midi, clock, 0x09, {{10ms}, 0}, true);
+    session.start();
+
+    std::size_t handledRequests = 0;
+    std::size_t sequenceRequests = 0;
+    while (session.state() == app::BackupState::reading) {
+        REQUIRE(handledRequests < midi.sentMessages().size());
+        const auto request = protocol::parseMessage(midi.sentMessages()[handledRequests++]);
+        if (request.address.bytes[0] == 0x30) {
+            clock.advance(10ms);
+            session.tick();
+            continue;
+        }
+        const auto sequenceStart = protocol::Address {{0x20, 0x00, 0x00}}.value();
+        if (request.address.value() >= sequenceStart
+            && request.address.value() < sequenceStart + domain::kSequenceSize)
+            ++sequenceRequests;
+        for (const auto& response : device.respondToRq1(request))
+            session.onMessage(response);
+    }
+
+    REQUIRE(session.state() == app::BackupState::incomplete);
+    REQUIRE(session.chordsMissing());
+    REQUIRE(session.progress() == 1.0);
+    REQUIRE(sequenceRequests == 1U);
+    REQUIRE(session.trace().toText().find("skipping Chords") != std::string::npos);
+    requireThrows([&] { static_cast<void>(session.image()); });
+}
+
+void testFullBackupSessionRetriesDroppedBulkMessage()
+{
+    using namespace bdr5;
+    const auto root = std::filesystem::path(BDR5_SOURCE_DIR);
+    const auto syx = files::readBinaryFile(root / "sysex_dumps" / "backup1.syx");
+    const auto expected = domain::fromFullDump(files::parseConcatenatedSysEx(syx));
+    transport::SimulatedMidiTransport midi;
+    transport::SimulatedDr5 device(expected, 0x09);
+    FakeClock clock;
+    app::FullBackupSession session(midi, clock, 0x09, {{10ms}, 1});
+    session.start();
+
+    std::size_t handledRequests = 0;
+    unsigned sequenceAttempts = 0;
+    while (session.state() == app::BackupState::reading) {
+        if (handledRequests == midi.sentMessages().size()) {
+            clock.advance(10ms);
+            session.tick();
+            continue;
+        }
+
+        const auto request = protocol::parseMessage(midi.sentMessages()[handledRequests++]);
+        const auto responses = device.respondToRq1(request);
+        if (request.address == protocol::Address {{0x20, 0x00, 0x00}}) {
+            ++sequenceAttempts;
+            for (std::size_t index = 0; index < responses.size(); ++index) {
+                if ((sequenceAttempts == 1U && index == 160U)
+                    || (sequenceAttempts == 2U && index == 5U))
+                    continue;
+                session.onMessage(responses[index]);
+            }
+        } else {
+            for (const auto& response : responses)
+                session.onMessage(response);
+        }
+    }
+
+    REQUIRE(sequenceAttempts == 2U);
+    REQUIRE(session.state() == app::BackupState::complete);
+    REQUIRE(session.image() == expected);
+    REQUIRE(clock.now() == protocol::Clock::TimePoint {0});
+    REQUIRE(session.trace().toText().find("gap in DR-5 data") != std::string::npos);
+    REQUIRE(session.trace().toText().find("RQ1 retry 1") != std::string::npos);
+}
+
+void testTransferTraceUsesRelativeTime()
+{
+    bdr5::app::TransferTrace trace;
+    trace.add(bdr5::protocol::Clock::TimePoint {12'345},
+              bdr5::app::TraceDirection::diagnostic, "start");
+    trace.add(bdr5::protocol::Clock::TimePoint {12'387},
+              bdr5::app::TraceDirection::diagnostic, "later");
+    const auto text = trace.toText();
+    REQUIRE(text.find("[+0 ms] INFO start") != std::string::npos);
+    REQUIRE(text.find("[+42 ms] INFO later") != std::string::npos);
+    REQUIRE(text.find("12345 ms") == std::string::npos);
+}
+
+void testPassivePanelDumpReceivers()
+{
+    using namespace bdr5;
+    const auto root = std::filesystem::path(BDR5_SOURCE_DIR);
+    const auto syx = files::readBinaryFile(root / "sysex_dumps" / "backup1.syx");
+    const auto messages = files::parseConcatenatedSysEx(syx);
+    const auto expected = domain::fromFullDump(messages);
+    FakeClock clock;
+
+    app::PanelDumpReceiver full(clock, 0x09, app::PanelDumpKind::full);
+    full.start();
+    full.onMessage(protocol::makeDt1(0x08, {{0x10, 0, 0}}, expected.setup));
+    REQUIRE(full.payloadBytes() == 0U);
+    for (const auto& message : messages)
+        full.onMessage(message);
+    REQUIRE(full.state() == app::PanelDumpState::complete);
+    REQUIRE(full.progress() == 1.0);
+    REQUIRE(full.image() == expected);
+    REQUIRE(full.serializedSysEx() == syx);
+    REQUIRE(full.trace().toText().find("no MIDI sent") != std::string::npos);
+
+    app::PanelDumpReceiver sequence(clock, 0x09, app::PanelDumpKind::sequence);
+    sequence.start();
+    for (std::size_t i = 133; i < messages.size(); ++i)
+        sequence.onMessage(messages[i]);
+    REQUIRE(sequence.state() == app::PanelDumpState::complete);
+    REQUIRE(sequence.payloadBytes() == domain::kSequenceSize);
+    REQUIRE(sequence.messages().size() == 179U);
+    requireThrows([&] { static_cast<void>(sequence.image()); });
+
+    app::PanelDumpReceiver setup(clock, 0x09, app::PanelDumpKind::setup);
+    setup.start();
+    setup.onMessage(messages[128]);
+    REQUIRE(setup.state() == app::PanelDumpState::complete);
+    REQUIRE(setup.messages().size() == 1U);
+}
+
+void testPassivePanelDumpStallAndCancel()
+{
+    using namespace bdr5;
+    const auto root = std::filesystem::path(BDR5_SOURCE_DIR);
+    const auto messages = files::parseConcatenatedSysEx(
+        files::readBinaryFile(root / "sysex_dumps" / "backup1.syx"));
+    FakeClock clock;
+    app::PanelDumpReceiver stalled(clock, 0x09, app::PanelDumpKind::sequence, 50ms);
+    stalled.start();
+    clock.advance(500ms);
+    stalled.tick();
+    REQUIRE(stalled.state() == app::PanelDumpState::receiving);
+    stalled.onMessage(messages[133]);
+    clock.advance(50ms);
+    stalled.tick();
+    REQUIRE(stalled.state() == app::PanelDumpState::failed);
+    REQUIRE(stalled.error().find("stalled") != std::string::npos);
+    requireThrows([&] { static_cast<void>(stalled.serializedSysEx()); });
+
+    app::PanelDumpReceiver cancelled(clock, 0x09, app::PanelDumpKind::full);
+    cancelled.start();
+    cancelled.cancel();
+    REQUIRE(cancelled.state() == app::PanelDumpState::cancelled);
+}
+
 } // namespace
 
 int main()
@@ -305,6 +688,16 @@ int main()
         {"reference SysEx dump", testReferenceDump},
         {"reference regions and legacy equivalence", testReferenceRegionsAndLegacyEquivalence},
         {"all legacy files round trip", testAllLegacyFilesRoundTrip},
+        {"SHA-256 known answer", testSha256KnownAnswer},
+        {"DR5X archive round trip and corruption", testDr5xArchiveRoundTripAndCorruption},
+        {"atomic save and failures", testAtomicSaveAndFailures},
+        {"full backup session against simulator", testFullBackupSessionAgainstSimulator},
+        {"full backup session safe failures", testFullBackupSessionSafeFailures},
+        {"full backup session skips unavailable chords", testFullBackupSessionSkipsUnavailableChords},
+        {"full backup retries dropped bulk message", testFullBackupSessionRetriesDroppedBulkMessage},
+        {"transfer trace uses relative time", testTransferTraceUsesRelativeTime},
+        {"passive panel dump receivers", testPassivePanelDumpReceivers},
+        {"passive panel dump stall and cancel", testPassivePanelDumpStallAndCancel},
     };
 
     int failures = 0;

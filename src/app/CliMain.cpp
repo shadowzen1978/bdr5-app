@@ -1,4 +1,5 @@
 #include "domain/MemoryImage.h"
+#include "files/Dr5xArchive.h"
 #include "files/LegacyFile.h"
 #include "files/SysExFile.h"
 
@@ -38,7 +39,7 @@ int main(int argc, char** argv)
 {
     if (argc != 3 || (std::string_view(argv[1]) != "inspect"
                       && std::string_view(argv[1]) != "validate")) {
-        std::cerr << "Usage: bdr5_cli <inspect|validate> <backup.syx|backup.dr5>\n";
+        std::cerr << "Usage: bdr5_cli <inspect|validate> <backup.dr5x|backup.syx|backup.dr5>\n";
         return 2;
     }
 
@@ -57,15 +58,21 @@ int main(int argc, char** argv)
             const auto document = bdr5::files::parseLegacyFile(bytes);
             image = document.image;
             std::cout << "Valid legacy DR-5 file: " << bytes.size() << " bytes\n";
+        } else if (extension == ".dr5x") {
+            const auto archive = bdr5::files::parseDr5x(bytes);
+            image = archive.image;
+            std::cout << "Valid DR5X v" << archive.version << " archive: "
+                      << archive.sysexPayload.size() << " payload bytes, device ID "
+                      << archive.displayedDeviceId << "\n";
         } else {
-            throw std::runtime_error("supported extensions are .syx and .dr5");
+            throw std::runtime_error("supported extensions are .dr5x, .syx, and .dr5");
         }
 
         if (std::string_view(argv[1]) == "inspect")
             printImageSummary(image);
         return 0;
     } catch (const std::exception& error) {
-        std::cerr << "Invalid SysEx: " << error.what() << '\n';
+        std::cerr << "Invalid backup: " << error.what() << '\n';
         return 1;
     }
 }

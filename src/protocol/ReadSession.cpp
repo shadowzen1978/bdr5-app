@@ -18,6 +18,10 @@ ReadSession::ReadSession(transport::MidiTransport& transport, const Clock& clock
     static_cast<void>(start.added(static_cast<std::uint32_t>(size - 1U)));
     if (options.timeout.count() <= 0)
         throw ProtocolError("read timeout must be positive");
+    if (options.requestSize && options.requestSize->value() == 0)
+        throw ProtocolError("RQ1 wire request size must be positive");
+    data_.resize(size_);
+    received_.resize(size_);
 }
 
 void ReadSession::start()
@@ -34,9 +38,10 @@ void ReadSession::sendRequest()
         return;
     }
 
-    data_.clear();
-    const auto request = makeRq1(wireDeviceId_, start_, Address::fromValue(
-        static_cast<std::uint32_t>(size_)));
+    gapDetected_ = false;
+    const auto request = makeRq1(
+        wireDeviceId_, start_,
+        options_.requestSize.value_or(Address::fromValue(static_cast<std::uint32_t>(size_))));
     const auto bytes = serializeMessage(request);
     try {
         transport_.send(bytes);
@@ -60,37 +65,48 @@ void ReadSession::onMessage(const Message& message)
 
     const auto messageAddress = message.address.value();
     const auto startAddress = start_.value();
-    const auto expectedAddress = startAddress + data_.size();
+    const auto endAddress = startAddress + size_;
+    if (message.data.empty() || messageAddress < startAddress
+        || messageAddress >= endAddress
+        || message.data.size() > endAddress - messageAddress) {
+        fail("received DT1 data outside the requested region");
+        return;
+    }
 
-    if (messageAddress < expectedAddress) {
-        if (messageAddress < startAddress
-            || message.data.size() > expectedAddress - messageAddress) {
-            fail("received overlapping DT1 data");
-            return;
+    const auto offset = static_cast<std::size_t>(messageAddress - startAddress);
+    if (offset > contiguousBytes_)
+        gapDetected_ = true;
+
+    bool addedData = false;
+    for (std::size_t index = 0; index < message.data.size(); ++index) {
+        const auto target = offset + index;
+        if (received_[target]) {
+            if (data_[target] != message.data[index]) {
+                fail("overlapping DT1 data does not match prior data");
+                return;
+            }
+        } else {
+            data_[target] = message.data[index];
+            received_[target] = true;
+            ++receivedBytes_;
+            addedData = true;
         }
-        const auto offset = static_cast<std::size_t>(messageAddress - startAddress);
-        if (!std::equal(message.data.begin(), message.data.end(),
-                        data_.begin() + static_cast<std::ptrdiff_t>(offset))) {
-            fail("duplicate DT1 data does not match prior data");
-            return;
-        }
+    }
+
+    if (!addedData)
         ++duplicates_;
-        return;
-    }
-
-    if (messageAddress > expectedAddress) {
-        fail("received out-of-order DT1 data");
-        return;
-    }
-    if (message.data.empty() || message.data.size() > size_ - data_.size()) {
-        fail("received DT1 data with an invalid size");
-        return;
-    }
-
-    data_.insert(data_.end(), message.data.begin(), message.data.end());
+    while (contiguousBytes_ < size_ && received_[contiguousBytes_])
+        ++contiguousBytes_;
     lastProgress_ = clock_.now();
-    if (data_.size() == size_)
+    const auto reachedEndBoundary = offset + message.data.size() == size_;
+    if (receivedBytes_ == size_ && reachedEndBoundary) {
         state_ = ReadState::complete;
+    } else if (reachedEndBoundary && options_.retryAtEndBoundary) {
+        if (attempts_ <= options_.maximumRetries)
+            sendRequest();
+        else
+            fail("DR-5 stream ended with missing data after retry");
+    }
 }
 
 void ReadSession::tick()
@@ -108,7 +124,8 @@ void ReadSession::tick()
         sendRequest();
         return;
     }
-    fail("timed out waiting for DR-5 data");
+    fail(gapDetected_ ? "timed out after a gap in DR-5 data"
+                      : "timed out waiting for DR-5 data");
 }
 
 void ReadSession::cancel()
@@ -132,4 +149,3 @@ void ReadSession::fail(std::string reason)
 }
 
 } // namespace bdr5::protocol
-

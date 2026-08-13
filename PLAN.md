@@ -83,13 +83,13 @@ backup1.dr5 =
 The new SysEx dump is sufficient to start the combined protocol/core phase. There is no blocker to beginning implementation. The remaining research becomes test-driven work within that phase:
 
 - Map the reversible conversion between a 294-byte hardware kit and a 554-byte Dr5Doc kit record.
-- Confirm the exact RQ1 requests used for each region. The MIDI-OX dump contains DT1 data but not the requests that initiated it.
-- Confirm response completion rules, timeouts, and behavior when unrelated MIDI or Active Sensing is present.
+- Hardware-validate the exact Dr5Doc RQ1 workflow now recovered from VM traces, including the `01 00 00` sequence/chord bulk triggers and readiness probes.
+- Confirm the 2,000 ms inactivity timeout and one-retry policy under disconnect and repeat-read tests; unrelated MIDI and Active Sensing behavior is already covered by deterministic tests.
 - Measure or conservatively establish inter-message delays. A `.syx` file contains no timing information.
 - Determine whether the DR-5 requires the exact observed 242-byte sequence/chord chunking for writes. Use that chunk size initially.
 - Verify the checksum behavior mentioned as incorrect in the original manual against the known-good dump and hardware.
 - Explain the observed kit note-assignment discrepancy: after restoring `backup1.dr5`, the hardware dump differs in 135 note values across 14 kits while every other decoded field agrees. Determine whether this is DR-5 normalization, a Dr5Doc restore limitation, or another legacy representation rule.
-- Capture Dr5Doc traffic in the VM only if the hardware/manual evidence leaves a behavior ambiguous.
+- Capture further Dr5Doc traffic in the VM only if hardware evidence leaves another behavior ambiguous.
 
 ## Architecture
 
@@ -143,6 +143,8 @@ tests/
 
 Branch: `phase/01-protocol-core`
 
+Status: complete and merged.
+
 This combines the original research and simulator phases.
 
 ### Deliverables
@@ -172,6 +174,8 @@ This combines the original research and simulator phases.
 ## Phase 2: Windows Read-Only Backup MVP
 
 Branch: `phase/02-windows-backup`
+
+Status: complete. Windows 10/Roland UM-ONE connection, passive dumps, repeated host-initiated backups, wrong-ID timeout, brief interruption recovery on both MIDI directions, sustained-interruption failure, atomic saving, and canonical repeatability have passed. Four host-initiated archives and the passive FULL capture have identical embedded SysEx SHA-256. Phase 2 contains no DT1 write path.
 
 ### Deliverables
 
