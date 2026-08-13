@@ -175,7 +175,7 @@ This combines the original research and simulator phases.
 
 Branch: `phase/02-windows-backup`
 
-Status: simulator-backed implementation complete; physical Roland UM-ONE setup reads and passive panel-initiated FULL/SEQUENCE/SETUP captures pass. Dr5Doc traces revealed the sequence/chord bulk-trigger RQ1 workflow, which is implemented and covered by exact-message tests. Host-initiated hardware validation, repeatability, and remaining error-path checks are pending.
+Status: complete. Windows 10/Roland UM-ONE connection, passive dumps, repeated host-initiated backups, wrong-ID timeout, brief interruption recovery on both MIDI directions, sustained-interruption failure, atomic saving, and canonical repeatability have passed. Four host-initiated archives and the passive FULL capture have identical embedded SysEx SHA-256. Phase 2 contains no DT1 write path.
 
 ### Deliverables
 

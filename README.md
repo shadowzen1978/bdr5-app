@@ -12,9 +12,9 @@ Due to age and quality of the manuals, I intend to put much of this content into
 
 ## Development status
 
-Phase 1 is complete. Phase 2 is implementing the Windows read-only backup MVP. See `PLAN.md` for the roadmap and `AGENTS.md` for repository working rules.
+Phases 1 and 2 are complete. The Windows read-only backup MVP has passed its Roland UM-ONE hardware acceptance tests. See `PLAN.md` for the roadmap and `AGENTS.md` for repository working rules.
 
-The current application discovers MIDI ports, tests a DR-5 connection, receives panel-initiated FULL/SEQUENCE/SETUP dumps without sending MIDI, performs a complete host-initiated RQ1 read using the workflow recovered from Dr5Doc traces, saves validated captures atomically, imports/exports `.dr5x`, `.syx`, and `.dr5`, shows a read-only summary, and exports a transfer trace. All three panel dump modes have passed an initial Windows 10/Roland UM-ONE hardware test; the recovered host-initiated workflow is simulator-tested and awaits its hardware retest. It contains no DR-5 write workflow and sends no DT1 data.
+The current application discovers MIDI ports, tests a DR-5 connection, receives panel-initiated FULL/SEQUENCE/SETUP dumps without sending MIDI, performs a complete host-initiated RQ1 read using the workflow recovered from Dr5Doc traces, safely combines checksum-valid retry data after intermittent receive loss, saves validated captures atomically, imports/exports `.dr5x`, `.syx`, and `.dr5`, shows a read-only summary, and exports a transfer trace. Passive and host-initiated workflows have passed Windows 10/Roland UM-ONE hardware tests. It contains no DR-5 write workflow and sends no DT1 data.
 
 ## Building
 

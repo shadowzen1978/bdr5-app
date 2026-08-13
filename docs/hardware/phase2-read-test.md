@@ -21,7 +21,7 @@ This procedure is read-only. The Phase 2 application can send Roland RQ1 (`0x11`
 
 ## Complete backup and repeatability
 
-The panel-initiated dump remains the known-good complete-backup path. Dr5Doc traces have now revealed the host-initiated bulk triggers, but the reproduced workflow still needs its first hardware test.
+Both panel-initiated and host-initiated complete-backup paths have passed on Windows 10 with the Roland UM-ONE. The steps remain here as the repeatable regression procedure.
 
 1. In the app, select panel dump type `FULL` and choose **Receive device dump**.
 2. Choose a new timestamped `.syx` path. The app is now passively armed and has sent no MIDI.
@@ -97,3 +97,8 @@ Test the reproduced host-initiated workflow next:
 - Two following reads completed and produced valid archives with identical embedded SysEx SHA-256 `b33ddae0699740004ac4a1f48d45454462a6cb85321acb5669f7a480f2c41ec4`. This also exactly matches the validated passive FULL capture. The archives are `data/DR5-backup-20260812-232056.dr5x` and `data/DR5-backup-20260812-232339.dr5x` (local hardware artifacts).
 - In the exported successful trace, a gap was reported at +9.838 seconds, the first sequence stream reached its expected final message at +31.343 seconds, and retry occurred at +33.356 seconds. Most of the visible wait was the DR-5 safely finishing its current stream; 2.013 seconds was the inactivity timeout after the known end.
 - The read session retains checksum-valid blocks by address across attempts and rejects any conflicting overlap. It now retries immediately when an incomplete bulk stream reaches its known final DT1 boundary; the inactivity timeout remains a fallback when the final message is lost. Completion requires complete byte coverage and the current stream's safe end boundary. Deterministic tests drop different sequence messages on the initial and retry streams and verify exact reconstruction without a timeout wait.
+- Wrong displayed SysEx ID passed: the connection test reported an accurate timeout and created no backup.
+- Briefly interrupting one MIDI cable during a kit read produced a retry and a valid complete archive, `data/DR5-backup-20260812-233754.dr5x`. Its correlated local trace is `data/DR5-transfer-trace-20260812-233907.txt`.
+- Briefly interrupting the other MIDI cable during a kit read also produced a retry and a valid complete archive, `data/DR5-backup-20260812-234123.dr5x`. Its correlated local trace is `data/DR5-transfer-trace-20260812-234244.txt`.
+- Both interruption-recovery archives contain 51,892 SysEx bytes with SHA-256 `b33ddae0699740004ac4a1f48d45454462a6cb85321acb5669f7a480f2c41ec4`, exactly matching the two earlier host backups and passive FULL capture.
+- Leaving a MIDI cable disconnected beyond the timeout produced the expected safe failure. Brief interruption recovery, sustained interruption failure, and retry-boundary status behavior therefore pass.
