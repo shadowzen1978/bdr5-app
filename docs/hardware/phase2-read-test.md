@@ -21,7 +21,7 @@ This procedure is read-only. The Phase 2 application can send Roland RQ1 (`0x11`
 
 ## Complete backup and repeatability
 
-The preferred test is now the DR-5's panel-initiated dump because direct RQ1 did not initiate chord or sequence transfer.
+The panel-initiated dump remains the known-good complete-backup path. Dr5Doc traces have now revealed the host-initiated bulk triggers, but the reproduced workflow still needs its first hardware test.
 
 1. In the app, select panel dump type `FULL` and choose **Receive device dump**.
 2. Choose a new timestamped `.syx` path. The app is now passively armed and has sent no MIDI.
@@ -30,11 +30,11 @@ The preferred test is now the DR-5's panel-initiated dump because direct RQ1 did
 5. Export the timestamped transfer trace. Its header records UTC start/export times and its events use relative milliseconds.
 6. Repeat twice without changing the DR-5. Compare the three `.syx` files byte-for-byte and with `sysex_dumps/backup1.syx` when device state is unchanged.
 
-The earlier host-initiated diagnostic procedure is retained below for protocol research, but it is not currently a complete-backup path.
+Test the reproduced host-initiated workflow next:
 
 1. Restore the correct ID and choose **Download & save backup**.
 2. Select a new timestamped `.dr5x` path. Do not select an existing file.
-3. Pass condition: all 131 requests complete, progress reaches 100%, and the saved archive reopens and validates.
+3. Pass condition: all 133 requests complete, progress reaches 100%, and the saved archive reopens and validates. The request order is readiness, 128 kit blocks, one sequence bulk trigger, readiness, one chord bulk trigger, and setup.
 4. Export the transfer trace and a `.syx` copy.
 5. Without changing the DR-5, repeat the complete backup twice more.
 6. Validate all three archives with the CLI. Their creation timestamps may differ; their embedded SysEx payloads and canonical images must be identical.
@@ -82,3 +82,13 @@ The earlier host-initiated diagnostic procedure is retained below for protocol r
 - Compared with the earlier MIDI-OX `backup1.syx`, the new FULL capture has the same framing, message map, device ID, kits, setup, and all sequence bytes. Only chord address `30 00 31` differs: old value `0x00`, current value `0x01`. This is consistent with one changed device-state byte, not a transfer-integrity failure.
 - No MIDI was sent by any passive receiver. Each file was written to a temporary path, reopened, byte-verified, and atomically committed.
 - Still pending after the break: repeat unchanged FULL captures, wrong-ID passive filtering, mid-dump disconnect/stall behavior, and export/validation of `.dr5x` from a received FULL image.
+
+### 2026-08-12 - Dr5Doc request traces
+
+- Separate Chords and Songs & Patterns traces show Dr5Doc first reading one readiness byte at `10 00 0F`.
+- Dr5Doc requests the entire sequence region with RQ1 address `20 00 00`, size `01 00 00`; the DR-5 returns 179 DT1 messages and 43,192 payload bytes. Those messages are byte-identical to the passive SEQUENCE capture.
+- Dr5Doc requests the entire chord region with RQ1 address `30 00 00`, size `01 00 00`; the DR-5 returns four DT1 messages and 852 payload bytes.
+- The full trace establishes a 133-request order: readiness, 128 kits, sequence trigger, readiness, chord trigger, and setup.
+- Dr5Doc settings were 32 SysEx buffers, 4,096 bytes per buffer, and a 2,000 ms timeout. The current app's complete-backup inactivity timeout is also 2,000 ms with one retry. Its MIDI callback immediately copies messages to an application queue, which is drained every 20 ms.
+- The Dr5Doc sequence transfer ran for approximately 25.3 seconds; the complete read ran for approximately 36.0 seconds. Receive-buffer capacity is not a useful speed control because the device's observed message pacing dominates.
+- The reproduced workflow and exact RQ1 bytes are covered by the simulator and regression tests. Physical UM-ONE validation is pending.

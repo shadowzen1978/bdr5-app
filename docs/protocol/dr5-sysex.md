@@ -84,23 +84,37 @@ Pitch values combine two nibbles, subtract 128, and multiply by ten cents. Octav
 
 MIDI real-time messages such as Active Sensing (`0xfe`) may legally appear between bytes of a SysEx message. The streaming parser ignores real-time bytes without abandoning the partial SysEx message. Other status bytes inside SysEx invalidate the partial message.
 
-## Unresolved hardware questions
+## Host-initiated read workflow
 
 The first Phase 2 hardware attempt successfully read the 128 known kit blocks and setup, then timed out at exactly 4,728 of 48,772 bytes when it requested the complete 852-byte chord region in one RQ1. This shows the DR-5 does not answer that oversized request under the tested conditions.
 
-The revised reader uses one RQ1 for every observed response boundary: 128 kit blocks, setup, four chord chunks, and 179 sequence chunks. The resulting 312 RQ1 requests use at most 242 data bytes each and align exactly with the captured 312-message dump map. Hardware retest is pending.
+Requests matching individual 242-byte response boundaries also received no response at `30 00 00` or `20 00 00`. Dr5Doc traces captured on 2026-08-12 resolve the missing initiation workflow. The value `01 00 00` is a region-level bulk trigger for these two base addresses, rather than the literal response length:
 
-The bounded chord request also received no response. For diagnosis, the Phase 2 UI now skips the remaining chord requests after the configured retry and continues with sequence reads. Such a run is marked incomplete and cannot be serialized or saved as a valid `.dr5x` backup.
+```text
+readiness  F0 41 09 65 11 10 00 0F 00 00 01 60 F7
+sequence   F0 41 09 65 11 20 00 00 01 00 00 5F F7
+chords     F0 41 09 65 11 30 00 00 01 00 00 4F F7
+```
 
-The first sequence RQ1 at `20 00 00` with size 242 also received no response on either attempt. Direct address-mapped RQ1 is therefore proven for kits and setup but not for the chord/sequence bulk regions under the tested conditions.
+The readiness response is one zero byte at `10 00 0F`. The sequence trigger produces the complete 179-message, 43,192-byte region, and the chord trigger produces the complete four-message, 852-byte region. The captured Dr5Doc sequence responses are byte-identical to the passive panel SEQUENCE capture.
+
+Dr5Doc's complete read sends 133 requests: readiness, 128 kit block requests, the sequence trigger, readiness again, the chord trigger, and the normal 24-byte setup request. The Phase 2 reader now reproduces that ordering. Its state machine keeps the wire request size separate from the exact expected response length, so a bulk read completes only after all known region bytes arrive. Hardware validation of the reproduced workflow is pending.
+
+Dr5Doc was configured with 32 SysEx buffers of 4,096 bytes and a 2,000 ms timeout. The Phase 2 backup session also uses a 2,000 ms inactivity timeout, reset after every accepted DT1 message, and one retry. Buffer count and size describe receive capacity rather than device transmission speed. In the supplied traces, the sequence region took about 25.3 seconds and the complete Dr5Doc read took about 36.0 seconds; bulk DT1 messages generally arrived about 110--160 ms apart.
+
+If the chord trigger still times out, the diagnostic Phase 2 UI skips Chords and continues to Setup. Such a run is marked incomplete and cannot be serialized or saved as a valid `.dr5x` backup.
+
+## Panel-initiated reads
 
 The DR-5 panel exposes `FULL`, `SEQUENCE`, and `SETUP` dump commands. Phase 2 includes a passive receiver for each option. It sends no MIDI, waits indefinitely for the first matching DT1 message so the user has time to operate the panel, then enforces known address continuity, message count, payload length, checksums, and a five-second inter-message stall timeout. A FULL capture must reconstruct the complete canonical image before it can be treated as a backup.
 
 All three passive modes passed their first Windows 10/Roland UM-ONE hardware capture. FULL produced the expected 312 messages and 48,772 payload bytes; SEQUENCE produced the expected 179 messages and 43,192 payload bytes; SETUP produced one 24-byte message. The standalone SEQUENCE and SETUP streams are byte-identical to their corresponding messages in the new FULL capture.
 
-- Whether every observed 242-byte dump boundary is required for RQ1, or only an upper-bound constraint.
-- Response-completion behavior for RQ1 requests.
-- Required timeout and retry policy with the Roland UM-ONE.
+## Unresolved hardware questions
+
+- Whether the readiness probes are mandatory or merely Dr5Doc's device/state checks.
+- Repeatability of the reproduced 133-request workflow with the Roland UM-ONE.
+- Whether a 2,000 ms inactivity timeout and one retry cover all real hardware conditions.
 - Minimum reliable delay between messages. Begin write testing at no less than 25 ms.
 - Whether writes require the observed 242-byte payload boundary or merely tolerate it.
 - Cause of the kit note-assignment discrepancy described in the legacy-format document.

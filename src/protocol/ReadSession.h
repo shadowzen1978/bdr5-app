@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstddef>
 #include <span>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,7 @@ public:
     struct Options {
         std::chrono::milliseconds timeout {1000};
         unsigned maximumRetries = 1;
+        std::optional<Address> requestSize;
     };
 
     ReadSession(transport::MidiTransport& transport, const Clock& clock,
@@ -61,4 +63,3 @@ private:
 };
 
 } // namespace bdr5::protocol
-

@@ -1,6 +1,7 @@
 #include "transport/SimulatedDr5.h"
 
 #include <algorithm>
+#include <array>
 
 namespace bdr5::transport {
 
@@ -20,6 +21,25 @@ SimulatedDr5::respondToRq1(const protocol::Message& request) const
     const auto size = requestedSize.value();
     if (size == 0)
         return {};
+
+    if (request.address == protocol::Address {{0x10, 0x00, 0x0f}}
+        && requestedSize == protocol::Address {{0x00, 0x00, 0x01}}) {
+        constexpr std::array<protocol::Byte, 1> ready {0};
+        return {protocol::makeDt1(wireDeviceId_, request.address, ready)};
+    }
+
+    if (requestedSize == protocol::Address {{0x01, 0x00, 0x00}}) {
+        const auto dump = makePanelBulkDump();
+        std::vector<protocol::Message> response;
+        for (const auto& message : dump) {
+            if ((request.address == protocol::Address {{0x20, 0x00, 0x00}}
+                 && message.address.bytes[0] >= 0x20 && message.address.bytes[0] < 0x30)
+                || (request.address == protocol::Address {{0x30, 0x00, 0x00}}
+                    && message.address.bytes[0] >= 0x30))
+                response.push_back(message);
+        }
+        return response;
+    }
 
     const auto dump = makePanelBulkDump();
     std::vector<protocol::Byte> data;

@@ -18,6 +18,8 @@ ReadSession::ReadSession(transport::MidiTransport& transport, const Clock& clock
     static_cast<void>(start.added(static_cast<std::uint32_t>(size - 1U)));
     if (options.timeout.count() <= 0)
         throw ProtocolError("read timeout must be positive");
+    if (options.requestSize && options.requestSize->value() == 0)
+        throw ProtocolError("RQ1 wire request size must be positive");
 }
 
 void ReadSession::start()
@@ -35,8 +37,9 @@ void ReadSession::sendRequest()
     }
 
     data_.clear();
-    const auto request = makeRq1(wireDeviceId_, start_, Address::fromValue(
-        static_cast<std::uint32_t>(size_)));
+    const auto request = makeRq1(
+        wireDeviceId_, start_,
+        options_.requestSize.value_or(Address::fromValue(static_cast<std::uint32_t>(size_))));
     const auto bytes = serializeMessage(request);
     try {
         transport_.send(bytes);
@@ -132,4 +135,3 @@ void ReadSession::fail(std::string reason)
 }
 
 } // namespace bdr5::protocol
-

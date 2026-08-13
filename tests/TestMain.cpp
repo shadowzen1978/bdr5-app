@@ -408,23 +408,41 @@ void testFullBackupSessionAgainstSimulator()
     session.start();
 
     std::size_t handledRequests = 0;
+    std::vector<protocol::Message> requests;
     while (session.state() == app::BackupState::reading) {
         REQUIRE(handledRequests < midi.sentMessages().size());
         const auto request = protocol::parseMessage(midi.sentMessages()[handledRequests++]);
+        requests.push_back(request);
         REQUIRE(request.command == protocol::kRq1Command);
         REQUIRE(request.data.size() == 3U);
-        const protocol::Address requestSize {{request.data[0], request.data[1], request.data[2]}};
-        REQUIRE(requestSize.value() <= protocol::kObservedBulkPayloadSize);
         for (const auto& response : device.respondToRq1(request))
             session.onMessage(response);
     }
 
     REQUIRE(session.state() == app::BackupState::complete);
-    REQUIRE(session.requestCount() == 312U);
+    REQUIRE(session.requestCount() == 133U);
     REQUIRE(session.completedRequests() == session.requestCount());
     REQUIRE(session.progress() == 1.0);
     REQUIRE(session.image() == expected);
-    REQUIRE(midi.sentMessages().size() == 312U);
+    REQUIRE(midi.sentMessages().size() == 133U);
+    REQUIRE(requests[0].address == protocol::Address {{0x10, 0x00, 0x0f}});
+    REQUIRE(requests[0].data == std::vector<protocol::Byte>({0x00, 0x00, 0x01}));
+    REQUIRE(midi.sentMessages()[0] == std::vector<protocol::Byte>({
+        0xf0, 0x41, 0x09, 0x65, 0x11, 0x10, 0x00, 0x0f,
+        0x00, 0x00, 0x01, 0x60, 0xf7}));
+    REQUIRE(requests[129].address == protocol::Address {{0x20, 0x00, 0x00}});
+    REQUIRE(requests[129].data == std::vector<protocol::Byte>({0x01, 0x00, 0x00}));
+    REQUIRE(midi.sentMessages()[129] == std::vector<protocol::Byte>({
+        0xf0, 0x41, 0x09, 0x65, 0x11, 0x20, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x5f, 0xf7}));
+    REQUIRE(requests[130].address == protocol::Address {{0x10, 0x00, 0x0f}});
+    REQUIRE(requests[131].address == protocol::Address {{0x30, 0x00, 0x00}});
+    REQUIRE(requests[131].data == std::vector<protocol::Byte>({0x01, 0x00, 0x00}));
+    REQUIRE(midi.sentMessages()[131] == std::vector<protocol::Byte>({
+        0xf0, 0x41, 0x09, 0x65, 0x11, 0x30, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x4f, 0xf7}));
+    REQUIRE(requests[132].address == protocol::Address {{0x10, 0x00, 0x00}});
+    REQUIRE(requests[132].data == std::vector<protocol::Byte>({0x00, 0x00, 0x18}));
     REQUIRE(session.trace().events().size() > midi.sentMessages().size());
     REQUIRE(session.trace().toText().find("Full read complete") != std::string::npos);
 }
@@ -458,6 +476,17 @@ void testFullBackupSessionSafeFailures()
     REQUIRE(disconnected.state() == app::BackupState::failed);
     REQUIRE(disconnected.error().find("disconnected") != std::string::npos);
     requireThrows([&] { static_cast<void>(disconnected.image()); });
+
+    midi.clearSentMessages();
+    midi.reconnect();
+    app::FullBackupSession badReadiness(midi, clock, 0x09, {{10ms}, 0});
+    badReadiness.start();
+    badReadiness.onMessage(protocol::makeDt1(
+        0x09, {{0x10, 0x00, 0x0f}}, std::array<protocol::Byte, 1> {0x01}));
+    REQUIRE(badReadiness.state() == app::BackupState::failed);
+    REQUIRE(badReadiness.error().find("readiness") != std::string::npos);
+    REQUIRE(badReadiness.progress() == 0.0);
+    requireThrows([&] { static_cast<void>(badReadiness.image()); });
 }
 
 void testFullBackupSessionSkipsUnavailableChords()
@@ -493,7 +522,7 @@ void testFullBackupSessionSkipsUnavailableChords()
     REQUIRE(session.state() == app::BackupState::incomplete);
     REQUIRE(session.chordsMissing());
     REQUIRE(session.progress() == 1.0);
-    REQUIRE(sequenceRequests == 179U);
+    REQUIRE(sequenceRequests == 1U);
     REQUIRE(session.trace().toText().find("skipping Chords") != std::string::npos);
     requireThrows([&] { static_cast<void>(session.image()); });
 }

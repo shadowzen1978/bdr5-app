@@ -35,14 +35,16 @@ public:
     [[nodiscard]] const TransferTrace& trace() const { return trace_; }
 
 private:
-    enum class Target { kit, setup, chord, sequence };
+    enum class Target { readiness, kit, setup, chord, sequence };
     struct Request {
         protocol::Address address;
         std::size_t size;
+        protocol::Address requestSize;
         Target target;
         std::size_t targetIndex;
         std::size_t targetOffset;
         std::string label;
+        bool countsTowardProgress;
     };
 
     void beginRequest();

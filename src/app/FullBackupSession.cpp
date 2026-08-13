@@ -61,34 +61,35 @@ FullBackupSession::FullBackupSession(transport::MidiTransport& transport,
 std::vector<FullBackupSession::Request> FullBackupSession::makeRequests()
 {
     std::vector<Request> requests;
-    requests.reserve(312U);
+    requests.reserve(133U);
+    const auto append = [&requests](protocol::Address address, std::size_t responseSize,
+                                    protocol::Address requestSize, Target target,
+                                    std::size_t targetIndex, std::size_t targetOffset,
+                                    std::string label, bool countsTowardProgress = true) {
+        requests.push_back({address, responseSize, requestSize, target, targetIndex,
+                            targetOffset, std::move(label), countsTowardProgress});
+    };
+
+    append({{0x10, 0x00, 0x0f}}, 1, {{0x00, 0x00, 0x01}}, Target::readiness,
+           0, 0, "Readiness probe", false);
     for (std::size_t kit = 0; kit < domain::kUserKitCount; ++kit) {
         for (const auto& block : kKitBlocks) {
-            requests.push_back({{{static_cast<protocol::Byte>(kit), block.suffix[0],
-                                  block.suffix[1]}}, block.size, Target::kit, kit,
-                                block.wireOffset, "Kit " + std::to_string(kit + 1U)
-                                + " " + block.name});
+            append({{static_cast<protocol::Byte>(kit), block.suffix[0], block.suffix[1]}},
+                   block.size, protocol::Address::fromValue(
+                       static_cast<std::uint32_t>(block.size)), Target::kit, kit,
+                   block.wireOffset, "Kit " + std::to_string(kit + 1U) + " " + block.name);
         }
     }
-    requests.push_back({{{0x10, 0x00, 0x00}}, domain::kSetupSize, Target::setup,
-                        0, 0, "Setup"});
-
-    const auto appendChunked = [&requests](protocol::Address start, std::size_t size,
-                                            Target target, const char* label) {
-        std::size_t offset = 0;
-        std::size_t part = 1;
-        while (offset < size) {
-            const auto chunk = std::min(protocol::kObservedBulkPayloadSize, size - offset);
-            requests.push_back({start.added(static_cast<std::uint32_t>(offset)), chunk,
-                                target, 0, offset, std::string(label) + " part "
-                                + std::to_string(part)});
-            offset += chunk;
-            ++part;
-        }
-    };
-    appendChunked({{0x30, 0x00, 0x00}}, domain::kChordSize, Target::chord, "Chords");
-    appendChunked({{0x20, 0x00, 0x00}}, domain::kSequenceSize, Target::sequence,
-                  "Sequences");
+    constexpr protocol::Address bulkTriggerSize {{0x01, 0x00, 0x00}};
+    append({{0x20, 0x00, 0x00}}, domain::kSequenceSize, bulkTriggerSize,
+           Target::sequence, 0, 0, "Sequences bulk trigger");
+    append({{0x10, 0x00, 0x0f}}, 1, {{0x00, 0x00, 0x01}}, Target::readiness,
+           0, 0, "Readiness probe before Chords", false);
+    append({{0x30, 0x00, 0x00}}, domain::kChordSize, bulkTriggerSize,
+           Target::chord, 0, 0, "Chords bulk trigger");
+    append({{0x10, 0x00, 0x00}}, domain::kSetupSize,
+           protocol::Address::fromValue(domain::kSetupSize), Target::setup,
+           0, 0, "Setup");
     return requests;
 }
 
@@ -105,7 +106,9 @@ void FullBackupSession::beginRequest()
 {
     const auto& request = requests_.at(requestIndex_);
     current_ = std::make_unique<protocol::ReadSession>(
-        transport_, clock_, wireDeviceId_, request.address, request.size, options_);
+        transport_, clock_, wireDeviceId_, request.address, request.size,
+        protocol::ReadSession::Options {options_.timeout, options_.maximumRetries,
+                                        request.requestSize});
     recordRequest("RQ1 " + request.label);
     current_->start();
     recordedAttempts_ = current_->attempts();
@@ -117,7 +120,7 @@ void FullBackupSession::recordRequest(std::string description)
     const auto& request = requests_.at(requestIndex_);
     const auto message = protocol::makeRq1(
         wireDeviceId_, request.address,
-        protocol::Address::fromValue(static_cast<std::uint32_t>(request.size)));
+        request.requestSize);
     const auto bytes = protocol::serializeMessage(message);
     trace_.add(clock_.now(), TraceDirection::sent,
                std::move(description) + " @ " + addressText(request.address), bytes);
@@ -142,6 +145,15 @@ void FullBackupSession::finishRequest()
     const auto& request = requests_.at(requestIndex_);
     const auto data = current_->data();
     switch (request.target) {
+    case Target::readiness:
+        if (data.size() != 1U || data.front() != 0U) {
+            state_ = BackupState::failed;
+            error_ = "DR-5 readiness probe returned an unexpected value";
+            trace_.add(clock_.now(), TraceDirection::diagnostic, "ERROR: " + error_);
+            current_.reset();
+            return;
+        }
+        break;
     case Target::kit:
         std::copy(data.begin(), data.end(),
                   image_.kits[request.targetIndex].begin()
@@ -160,7 +172,8 @@ void FullBackupSession::finishRequest()
         break;
     }
 
-    completedBytes_ += request.size;
+    if (request.countsTowardProgress)
+        completedBytes_ += request.size;
     ++requestIndex_;
     if (requestIndex_ == requests_.size()) {
         current_.reset();
@@ -224,7 +237,8 @@ void FullBackupSession::skipRemainingChords()
                "WARNING: Chords did not respond; skipping Chords and continuing read");
     while (requestIndex_ < requests_.size()
            && requests_[requestIndex_].target == Target::chord) {
-        completedBytes_ += requests_[requestIndex_].size;
+        if (requests_[requestIndex_].countsTowardProgress)
+            completedBytes_ += requests_[requestIndex_].size;
         ++requestIndex_;
     }
     current_.reset();
@@ -238,6 +252,7 @@ void FullBackupSession::skipRemainingChords()
 double FullBackupSession::progress() const
 {
     const auto partial = current_ && state_ == BackupState::reading
+                         && requests_.at(requestIndex_).countsTowardProgress
                        ? current_->data().size() : 0U;
     return static_cast<double>(completedBytes_ + partial)
          / static_cast<double>(kTotalPayloadBytes);
