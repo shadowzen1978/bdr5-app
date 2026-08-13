@@ -593,6 +593,7 @@ void testFullBackupSessionRetriesDroppedBulkMessage()
     REQUIRE(sequenceAttempts == 2U);
     REQUIRE(session.state() == app::BackupState::complete);
     REQUIRE(session.image() == expected);
+    REQUIRE(clock.now() == protocol::Clock::TimePoint {0});
     REQUIRE(session.trace().toText().find("gap in DR-5 data") != std::string::npos);
     REQUIRE(session.trace().toText().find("RQ1 retry 1") != std::string::npos);
 }

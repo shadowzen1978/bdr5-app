@@ -108,7 +108,9 @@ void FullBackupSession::beginRequest()
     current_ = std::make_unique<protocol::ReadSession>(
         transport_, clock_, wireDeviceId_, request.address, request.size,
         protocol::ReadSession::Options {options_.timeout, options_.maximumRetries,
-                                        request.requestSize});
+                                        request.requestSize,
+                                        request.target == Target::sequence
+                                            || request.target == Target::chord});
     recordRequest("RQ1 " + request.label);
     current_->start();
     recordedAttempts_ = current_->attempts();
@@ -138,6 +140,10 @@ void FullBackupSession::onMessage(const protocol::Message& message)
     if (!alreadyHadGap && current_->gapDetected()) {
         trace_.add(clock_.now(), TraceDirection::diagnostic,
                    "WARNING: gap in DR-5 data; draining current response before retry");
+    }
+    if (current_->attempts() > recordedAttempts_) {
+        recordRequest("RQ1 retry " + std::to_string(current_->attempts() - 1U));
+        recordedAttempts_ = current_->attempts();
     }
     syncFailure();
     if (state_ == BackupState::reading

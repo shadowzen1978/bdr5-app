@@ -98,8 +98,15 @@ void ReadSession::onMessage(const Message& message)
     while (contiguousBytes_ < size_ && received_[contiguousBytes_])
         ++contiguousBytes_;
     lastProgress_ = clock_.now();
-    if (receivedBytes_ == size_ && offset + message.data.size() == size_)
+    const auto reachedEndBoundary = offset + message.data.size() == size_;
+    if (receivedBytes_ == size_ && reachedEndBoundary) {
         state_ = ReadState::complete;
+    } else if (reachedEndBoundary && options_.retryAtEndBoundary) {
+        if (attempts_ <= options_.maximumRetries)
+            sendRequest();
+        else
+            fail("DR-5 stream ended with missing data after retry");
+    }
 }
 
 void ReadSession::tick()

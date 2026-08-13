@@ -679,8 +679,8 @@ private:
             backupSession_->tick();
             progressValue_ = backupSession_->progress();
             if (backupSession_->recoveringGap()) {
-                setStatus("A MIDI message was missed. Finishing the current device stream; "
-                          "the app will retry and combine only checksum-valid data...");
+                setStatus("A MIDI message was missed. The DR-5 is still sending this stream; "
+                          "retry starts at its safe end and combines only checksum-valid data...");
             } else {
                 setStatus("Downloading " + backupSession_->currentRegion() + " (request "
                           + std::to_string(backupSession_->completedRequests() + 1U) + "/"

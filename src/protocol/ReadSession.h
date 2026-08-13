@@ -27,6 +27,7 @@ public:
         std::chrono::milliseconds timeout {1000};
         unsigned maximumRetries = 1;
         std::optional<Address> requestSize;
+        bool retryAtEndBoundary = false;
     };
 
     ReadSession(transport::MidiTransport& transport, const Clock& clock,
